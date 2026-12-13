@@ -98,7 +98,8 @@ proxy (real hostname in gitignored `docs/DEPLOYMENT.local.md`).
 4. **AI chat.** Browser opens an SSE stream on the app. The app assembles the
    prompt (system prompt + compact sheet block + retrieved rules chunks +
    history window), calls Ollama via the `LlmClient` trait, streams tokens to
-   the browser, and runs the tool-calling loop itself (ADR-006): `search_rules`
+   the browser, and runs the tool-calling loop itself — the loop lives in
+   `dnd-companion-ai` (ADR-006): `search_rules`
    → rules index (SQLite), `search_notes`/`read_note`/`write_note` →
    silverbullet-mcp → SilverBullet, `propose_sheet_patch` → structured patch
    record awaiting user approval. Messages, citations, and tool records are
@@ -265,7 +266,7 @@ dnd-companion/
   crates/
     dnd-companion-core/    # sheet model, derived stats, schema, import/export. PURE — no I/O, no tokio
     dnd-companion-index/   # 5etools JSON parsing, source providers, FTS5 (+ optional embeddings)
-    dnd-companion-ai/      # LlmClient trait, Ollama impl, prompt assembly, patch proposals, tool loop policy
+    dnd-companion-ai/      # LlmClient trait, Ollama impl, prompt assembly, patch proposals, tool-calling loop + executor ports
     dnd-companion-notes/   # SilverBullet REST client + MCP client (ports + impls)
     dnd-companion-http/    # axum routes, askama templates, static assets, auth, proxy routes, service worker assets
     dnd-companion-app/     # thin binary: config, tracing, DI wiring, migrations
@@ -543,7 +544,7 @@ noted. Challenge an ADR only through a new session report entry, not silently.
   practice); service-worker cache versions need bump discipline every
   release; no offline AI/docs (by design).
 
-### ADR-006 — AI client: `LlmClient` trait, Ollama-only in v1, app-owned tool loop
+### ADR-006 — AI client: `LlmClient` trait, Ollama-only in v1, tool loop in `dnd-companion-ai`
 
 - **Context.** "AI is a connection, not a component": v1 talks only to the
   homelab Ollama (native `/api/chat`, `/api/embeddings`); Open WebUI and the
@@ -553,12 +554,17 @@ noted. Challenge an ADR only through a new session report entry, not silently.
   with streaming; tool definitions passed in) and one v1 implementation:
   Ollama native. Prompt assembly (system prompt, compact sheet block,
   retrieved rules chunks with citations, history window) is backend-agnostic
-  and lives in the same crate. The **app owns the tool-calling loop** with a
-  small fixed tool set — `search_rules`, `search_notes`, `read_note`,
-  `write_note`, `propose_sheet_patch` — executing against the rules index and
-  the silverbullet-mcp server, never the model; all tool inputs and results
-  are size-capped; note writes and sheet patches require explicit user
-  approval in the UI. Startup probes the model's `tools` capability and
+  and lives in the same crate. The **tool-calling loop lives in
+  `dnd-companion-ai`**: it drives `LlmClient` conversations, parses the
+  model's tool calls, and executes the small fixed tool set —
+  `search_rules`, `search_notes`, `read_note`, `write_note`,
+  `propose_sheet_patch` — never the model. Tool executors are small traits
+  (ports) defined in `dnd-companion-ai` (rules search, notes access),
+  implemented by the index and notes crates and injected by the app;
+  `dnd-companion-http` only exposes the chat routes and the approval UI. All
+  tool inputs and results are size-capped; note writes and sheet patches
+  require explicit user approval in the UI. Startup probes the model's
+  `tools` capability and
   degrades to a no-tools prompt (rules context injected without tool calls)
   when absent. All AI calls have timeouts and are non-fatal on failure.
 - **Consequences.** (+) A future OpenAI-compatible backend is a new trait

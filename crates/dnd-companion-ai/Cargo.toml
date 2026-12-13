@@ -1,6 +1,6 @@
 [package]
 name = "dnd-companion-ai"
-description = "LlmClient port, Ollama implementation, prompt assembly, sheet-patch proposals"
+description = "LlmClient port, Ollama implementation, prompt assembly, patch proposals, tool-calling loop"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
