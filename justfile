@@ -59,5 +59,10 @@ stack-down:
     {{ podman }} compose --file deploy/compose.yaml --env-file .env down
 
 # Run the update skeleton (pulls clones + images, rebuilds, restarts, checks).
+# PODMAN passes the distrobox-aware podman command through to the script
+# (spec §5.6: works inside distrobox, on the host, and in CI). The value is
+# quoted: it is two words inside a distrobox ("distrobox-host-exec podman")
+# and an unquoted VAR=a b cmd would parse as the assignment PODMAN=a plus
+# the command `b cmd`.
 update:
-    sh deploy/update.sh
+    PODMAN="{{ podman }}" sh deploy/update.sh
