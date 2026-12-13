@@ -25,7 +25,11 @@ use crate::{CSRF_HEADER, SESSION_COOKIE, cookies};
 /// vendored, public-repo files (no user data); the service worker must be
 /// fetchable by the browser on every load.
 fn is_public(path: &str) -> bool {
-    path == "/healthz" || path == "/sw.js" || path == "/login" || path.starts_with("/static/")
+    path == "/healthz"
+        || path == "/sw.js"
+        || path == "/login"
+        || path == "/favicon.ico"
+        || path.starts_with("/static/")
 }
 
 /// Whether the method mutates server state (and so requires the CSRF header).

@@ -1,5 +1,6 @@
-//! All axum routes for the M1 skeleton.
+//! All axum routes.
 
+pub mod characters;
 pub mod dashboard;
 pub mod health;
 pub mod login;
@@ -17,16 +18,62 @@ use crate::state::AppState;
 /// pressure the host; per-field validation happens in the handlers.
 const BODY_LIMIT: usize = 32 * 1024 * 1024;
 
+/// Body limit for character create/edit/override forms (M2): the forms are
+/// small; 256 KiB is generous and caps abuse (CWE-400).
+const FORM_LIMIT: usize = 256 * 1024;
+
+/// Body limit for import preview/commit (the core enforces the same
+/// `MAX_IMPORT_BYTES` cap on the payload itself; this caps the envelope).
+const IMPORT_LIMIT: usize = dnd_companion_core::importexport::MAX_IMPORT_BYTES + 16;
+
+/// Body limit for the offline sync endpoint (small field-level patch lists).
+const SYNC_LIMIT: usize = 64 * 1024;
+
 pub fn router(state: AppState) -> Router {
+    // Character mutations with form bodies (tight limit).
+    let character_forms = Router::new()
+        .route("/characters", post(characters::create))
+        .route("/characters/{id}", post(characters::update))
+        .route("/characters/{id}/delete", post(characters::delete))
+        .route("/characters/{id}/activate", post(characters::activate))
+        .route("/characters/{id}/override", post(characters::override_))
+        .route_layer(axum::extract::DefaultBodyLimit::max(FORM_LIMIT));
+
+    // Character pages, exports, snapshot (reads; the import posts carry the
+    // untrusted payload and get the import limit).
+    let character_pages = Router::new()
+        .route("/characters/new", get(characters::new_form))
+        .route("/characters/{id}/edit", get(characters::edit_form))
+        .route("/characters/{id}/export.json", get(characters::export_json))
+        .route("/characters/{id}/export.md", get(characters::export_md))
+        .route("/characters/{id}/sheet.json", get(characters::sheet_json))
+        .route("/characters/{id}/print", get(characters::print))
+        .route("/characters/import", get(characters::import_form))
+        .route(
+            "/characters/import/preview",
+            post(characters::import_preview),
+        )
+        .route("/characters/import/commit", post(characters::import_commit))
+        .route_layer(axum::extract::DefaultBodyLimit::max(IMPORT_LIMIT));
+
+    // Offline sync queue flush (small JSON patch lists).
+    let sync = Router::new()
+        .route("/characters/{id}/sync", post(characters::sync))
+        .route_layer(axum::extract::DefaultBodyLimit::max(SYNC_LIMIT));
+
     Router::new()
         // Public routes (see middleware::is_public).
         .route("/healthz", get(health::healthz))
         .route("/sw.js", get(static_assets::service_worker))
+        .route("/favicon.ico", get(static_assets::favicon))
         .route("/static/{*path}", get(static_assets::asset))
         .route("/login", get(login::login_form).post(login::login_submit))
         // Authenticated routes.
         .route("/", get(dashboard::dashboard))
         .route("/logout", post(login::logout))
+        .merge(character_forms)
+        .merge(character_pages)
+        .merge(sync)
         // Same-origin reverse proxies (ADR-002). The explicit "/"-suffixed
         // routes are what the iframes load; axum's `{*path}` wildcard does
         // not match the bare trailing-slash form.

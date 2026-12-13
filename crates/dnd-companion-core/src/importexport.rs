@@ -430,8 +430,11 @@ pub fn render_markdown(sheet: &Sheet, derived: &Derived) -> String {
     if !sheet.attacks.is_empty() {
         md.push_str("\n## Attacks\n\n| Attack | Bonus | Damage |\n|---|---|---|\n");
         for (i, row) in sheet.attacks.iter().enumerate() {
-            let bonus = row
-                .bonus_override
+            let bonus = sheet
+                .overrides
+                .get(&format!("attacks.{i}.bonus"))
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
                 .unwrap_or_else(|| derived.attack_bonuses.get(i).copied().unwrap_or(0));
             md.push_str(&format!(
                 "| {} | {} | {} |\n",

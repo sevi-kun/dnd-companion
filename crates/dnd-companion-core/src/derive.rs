@@ -509,14 +509,12 @@ mod tests {
             ability: Ability::Dex,
             proficient: true,
             damage: "1d6+2 piercing".into(),
-            bonus_override: None,
         });
         s.attacks.push(AttackRow {
             name: "Unarmed".into(),
             ability: Ability::Str,
             proficient: false,
             damage: String::new(),
-            bonus_override: None,
         });
         let d = derive(&s);
         assert_eq!(d.skill_mods[&Skill::Stealth], 2 + 2 * 2); // DEX +2, expertise +4

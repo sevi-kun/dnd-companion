@@ -297,8 +297,9 @@ pub struct AttackRow {
     pub proficient: bool,
     #[serde(default)]
     pub damage: String,
-    #[serde(default)]
-    pub bonus_override: Option<i32>,
+    // The static bonus is computed (ability mod + proficiency) and any manual
+    // exception lives in `overrides["attacks.<i>.bonus"]` — like every other
+    // computed field, never duplicated in the row.
 }
 
 /// One inventory line.
@@ -491,11 +492,6 @@ impl Sheet {
         for attack in &self.attacks {
             check_small_string("attack name", &attack.name, MAX_SMALL_STRING)?;
             check_small_string("attack damage", &attack.damage, MAX_DAMAGE)?;
-            if let Some(bonus) = attack.bonus_override
-                && !(-99..=99).contains(&bonus)
-            {
-                return Err(SheetError::BadNumber("attacks[].bonus_override"));
-            }
         }
         for item in &self.inventory {
             if item.qty > 1_000_000 {
