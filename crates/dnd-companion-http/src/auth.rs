@@ -120,7 +120,9 @@ pub struct SessionUser {
     pub csrf_token: String,
 }
 
-/// Looks a user up by username (case-insensitive; names are stored lowercase).
+/// Looks a user up by username. The SQL is an exact match — callers must
+/// normalize (lowercase) first; names are stored lowercase
+/// (see `validate_username`).
 pub async fn user_by_username(pool: &sqlx::SqlitePool, username: &str) -> Result<Option<UserRow>> {
     let row = sqlx::query_as!(
         UserRow,
@@ -192,7 +194,7 @@ pub fn dummy_hash_for_timing() -> &'static str {
 /// Maximum concurrent sessions per user: repeated logins cannot mint an
 /// unbounded number of rows (cheap DoS guard; expiring sessions are
 /// removed at startup and by this check).
-const MAX_SESSIONS_PER_USER: i64 = 20;
+pub const MAX_SESSIONS_PER_USER: i64 = 20;
 
 /// Why [`create_session`] refused.
 #[derive(Debug)]

@@ -336,6 +336,64 @@ async fn direct_connect_cannot_rotate_ip_lockout_with_forged_xff() {
 }
 
 #[tokio::test]
+async fn session_cap_returns_429_and_grants_no_session() {
+    // Finding #22: the 20-session cap must refuse the 21st concurrent
+    // session with the distinct 429 message and no session cookie.
+    let app = test_app().await;
+    create_owner(&app, "collector").await;
+    let (user_id,): (i64,) = sqlx::query_as("SELECT id FROM users WHERE username = 'collector'")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    // Fill the cap directly (create_session is token generation + INSERT,
+    // no argon2; fast).
+    for _ in 0..auth::MAX_SESSIONS_PER_USER {
+        auth::create_session(&app.pool, user_id)
+            .await
+            .expect("session under the cap");
+    }
+    // The 21st login (correct password) hits the cap → 429, no cookie.
+    let (_, headers, body) = send(&app, "GET", "/login", &[]).await;
+    let (cookie, token) = login_form_values(&headers, &body);
+    let (status, headers, err_body) =
+        post_login(&app, &cookie, &token, "collector", STRONG_PASSWORD).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "body: {err_body}");
+    assert!(err_body.contains("Too many active sessions"));
+    assert!(
+        headers
+            .get("set-cookie")
+            .map(|v| v.to_str().unwrap())
+            .map(|v| v.contains(SESSION_COOKIE))
+            != Some(true)
+    );
+}
+
+#[tokio::test]
+async fn lockout_bucket_is_shared_across_username_case() {
+    // Finding #22: the username key relies on the login handler
+    // lowercasing first; "Alice" and "alice" must share one lockout
+    // bucket (a regression would allow lockout evasion by case rotation).
+    let app = test_app().await;
+    create_owner(&app, "alice").await;
+
+    for _ in 0..5 {
+        let (_, headers, body) = send(&app, "GET", "/login", &[]).await;
+        let (cookie, token) = login_form_values(&headers, &body);
+        let (status, _, _) = post_login(&app, &cookie, &token, "Alice", "wrong-password-123").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    // 6th attempt, lowercased name, correct password: same bucket → 429.
+    let (_, headers, body) = send(&app, "GET", "/login", &[]).await;
+    let (cookie, token) = login_form_values(&headers, &body);
+    let (status, _, _) = post_login(&app, &cookie, &token, "alice", STRONG_PASSWORD).await;
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "mixed-case and lowercase usernames must share the lockout bucket"
+    );
+}
+
+#[tokio::test]
 async fn disabled_user_cannot_log_in_and_gets_no_session() {
     // Findings #20/#22: the disabled-user branch must run the Argon2
     // verify before deciding (no timing oracle) and must refuse login
