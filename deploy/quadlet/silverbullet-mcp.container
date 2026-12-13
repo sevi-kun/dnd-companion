@@ -1,0 +1,33 @@
+# Quadlet: silverbullet-mcp (community MCP bridge over the SilverBullet
+# space; used by the AI tool loop from M4/M5 on, running alongside SB).
+#
+# Reads SB_API_BASE_URL, SB_AUTH_TOKEN, and MCP_TOKEN from the same
+# gitignored .env as the app (unrelated keys are ignored). The SB auth
+# token for multi-space SilverBullet v3 is a dashboard-issued API token
+# with access to the campaign space — never the owner's password.
+
+[Unit]
+Description=silverbullet-mcp (MCP bridge to SilverBullet)
+Wants=network-online.target
+After=network-online.target silverbullet.service
+
+[Container]
+Image=ghcr.io/ahmad-a0/silverbullet-mcp:v1.3.0
+ContainerName=silverbullet-mcp
+Network=dnd.network
+PublishPort=8093:4000
+EnvironmentFile=/opt/dnd-companion/.env
+# SB_API_BASE_URL includes the space prefix, matching the space binding.
+Environment=SB_API_BASE_URL=http://silverbullet:3000/notes
+Environment=PORT=4000
+
+HealthCmd=node -e "fetch('http://127.0.0.1:4000/').catch(()=>process.exit(1))"
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,41 @@
+# dnd-companion container image (rootless Podman, spec §5.4).
+#
+# Build from the repository root:
+#   podman build -f deploy/Containerfile -t dnd-companion:latest .
+#
+# Two stages: builder (pinned Rust toolchain) → minimal runtime (Debian
+# slim, non-root user). The sqlx offline metadata (.sqlx/) must be
+# committed (ARCHITECTURE §3) so the release build needs no live database.
+
+FROM docker.io/library/rust:1.100-slim AS build
+WORKDIR /src
+
+# Dependencies first for layer caching; then the workspace.
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+COPY .sqlx .sqlx
+
+# SQLX_OFFLINE: query macros compile against the committed metadata.
+RUN SQLX_OFFLINE=true cargo build --release --locked --workspace
+
+FROM docker.io/library/debian:bookworm-slim
+
+# Non-root runtime user (container hygiene, spec §8). The data directory is
+# a bind mount owned by this uid on the host.
+RUN useradd --system --uid 1000 --user-group --home-dir /var/lib/dnd-companion dnd
+
+COPY --from=build /src/target/release/dnd-companion-app /usr/local/bin/dnd-companion
+
+USER dnd:dnd
+WORKDIR /var/lib/dnd-companion
+EXPOSE 8088
+
+# ENTRYPOINT + CMD so `podman run dnd-companion` serves by default while
+# CLI subcommands still work: `podman run ... create-owner NAME` etc.
+ENTRYPOINT ["dnd-companion"]
+CMD ["serve"]
+
+# Quadlet/compose override this with their own health settings; kept here so
+# plain `podman run` images stay observable too.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+    CMD ["dnd-companion", "healthcheck"]

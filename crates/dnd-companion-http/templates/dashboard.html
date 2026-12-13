@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>Dashboard — dnd-companion</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/htmx.min.js" defer></script>
+    <script src="/static/app.js" defer></script>
+</head>
+<body class="dashboard" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+    <header class="topbar">
+        <h1>dnd-companion</h1>
+        <span class="user-chip" id="user-chip">{{ username }} · {{ role }}</span>
+        <span class="topbar-spacer"></span>
+        <button type="button" id="toggle-docs" aria-pressed="false"
+                aria-controls="docs-panel" title="Toggle docs panel (D)">Docs</button>
+        <button type="button" id="toggle-notes" aria-pressed="false"
+                aria-controls="notes-panel" title="Toggle notes panel (N)">Notes</button>
+        <button type="button" id="toggle-chat" aria-pressed="false"
+                aria-controls="chat-panel" title="Toggle chat panel (C)">Chat (M4)</button>
+        <button type="button" id="logout" hx-post="/logout" hx-swap="none"
+                title="Sign out">Sign out</button>
+    </header>
+
+    <main class="layout" id="layout">
+        <section class="pane sheet-pane" id="sheet-pane" aria-label="Character sheet">
+            <div class="placeholder-card">
+                <h2>Character sheet</h2>
+                <p>Character sheets land in milestone M2.</p>
+                <p class="hint">Signed in as {{ username }}.</p>
+            </div>
+        </section>
+
+        <aside class="pane side-panel" id="docs-panel" hidden aria-label="Rules reference (5e.tools)">
+            <div class="panel-header">
+                <div class="docs-toggle" role="group" aria-label="Docs edition">
+                    <button type="button" id="docs-ed-2024" aria-pressed="true">2024</button>
+                    <button type="button" id="docs-ed-2014" aria-pressed="false">2014</button>
+                </div>
+                <label class="visually-hidden" for="docs-search">Docs quick search</label>
+                <input id="docs-search" type="text" enterkeyhint="go"
+                       placeholder="name|source or page.html#name|source" maxlength="256">
+                <button type="button" id="docs-search-go" title="Jump to entry">Jump</button>
+                <button type="button" class="panel-resize" data-target="docs-panel" data-delta="-40"
+                        title="Narrow docs panel">◀</button>
+                <button type="button" class="panel-resize" data-target="docs-panel" data-delta="40"
+                        title="Widen docs panel">▶</button>
+                <button type="button" class="panel-close" id="docs-close"
+                        aria-label="Close docs panel">✕</button>
+            </div>
+            <iframe id="docs-frame" title="5e.tools rules reference"></iframe>
+            <p class="search-hint" id="docs-hint" role="status"></p>
+        </aside>
+
+        <aside class="pane side-panel" id="notes-panel" hidden aria-label="Campaign notes (SilverBullet)">
+            <div class="panel-header">
+                <span class="panel-title">Notes</span>
+                <button type="button" class="panel-resize" data-target="notes-panel" data-delta="-40"
+                        title="Narrow notes panel">◀</button>
+                <button type="button" class="panel-resize" data-target="notes-panel" data-delta="40"
+                        title="Widen notes panel">▶</button>
+                <button type="button" class="panel-close" id="notes-close"
+                        aria-label="Close notes panel">✕</button>
+            </div>
+            <iframe id="notes-frame" title="Campaign notes (SilverBullet)"></iframe>
+        </aside>
+
+        <section class="pane chat-panel" id="chat-panel" hidden aria-label="AI chat">
+            <div class="placeholder-card">
+                <h2>AI assistant</h2>
+                <p>The rules-aware chat lands in milestone M4.</p>
+            </div>
+        </section>
+    </main>
+
+    <noscript>
+        <p class="noscript-note">The panels and sign-out need JavaScript
+        (the page loads HTMX from this origin). Sessions expire on their own
+        after 30 days.</p>
+    </noscript>
+</body>
+</html>

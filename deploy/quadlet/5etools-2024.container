@@ -1,0 +1,31 @@
+# Quadlet: static server for the 5e.tools 2024 edition clone.
+#
+# The clone is a git checkout maintained by deploy/update.sh on the host
+# (provisioning procedure in the README); this container only reads it.
+# nginx serves the site at its root; the app reverse-proxies it under the
+# same-origin path /docs/2024/ (ADR-002 — verified subpath-safe).
+
+[Unit]
+Description=5e.tools 2024 static server
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=docker.io/library/nginx:1.28-alpine
+ContainerName=5etools-2024-static
+Network=dnd.network
+PublishPort=8091:80
+# Read-only: updates happen via git pull on the host, never in the
+# container (spec §7.3 updatability contract).
+Volume=/opt/dnd-companion/5etools-2024:/usr/share/nginx/html:ro,Z
+
+HealthCmd=wget -q -O /dev/null http://127.0.0.1/ || exit 1
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -8,3 +8,19 @@ repository.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+dnd-companion-http = { path = "../dnd-companion-http", version = "0.1.0" }
+
+anyhow.workspace = true
+axum.workspace = true
+dotenvy.workspace = true
+reqwest.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

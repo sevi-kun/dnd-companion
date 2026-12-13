@@ -1,0 +1,32 @@
+# Quadlet: SilverBullet (official image) with the group's campaign space
+# bind-mounted to a host folder (spec §5.4: user data on bind mounts).
+#
+# SilverBullet v3 is a multi-space server: the campaign space must be bound
+# at the path prefix /notes (spaces.json `binding.prefix`) so the app's
+# same-origin proxy /notes/* maps 1:1 onto it (ADR-002, verified: v3 is
+# natively subpath-aware). One-time setup: open the wizard once
+# (http://<lan-host>:8092/.setup/) and create the space with prefix /notes,
+# or complete it over the API — see the README deployment section.
+
+[Unit]
+Description=SilverBullet notes
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=docker.io/zefhemel/silverbullet:3.0.1
+ContainerName=silverbullet
+Network=dnd.network
+PublishPort=8092:3000
+Volume=/opt/dnd-companion/silverbullet-space:/space:Z
+
+HealthCmd=curl -fsS http://127.0.0.1:3000/.instance || exit 1
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
