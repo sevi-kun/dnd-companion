@@ -115,9 +115,10 @@ proxy (real hostname in gitignored `docs/DEPLOYMENT.local.md`).
 
 ## 3. Data model
 
-SQLite (WAL mode) via sqlx; migrations under `crates/dnd-companion-http/migrations`
-(or app crate, decided in M1) run at startup; sqlx offline metadata is
-committed so CI needs no live database. Timestamps are RFC 3339 UTC strings.
+SQLite (WAL mode) via sqlx; migrations live under
+`crates/dnd-companion-app/migrations` (the app crate, per §4) and run at
+startup; sqlx offline metadata is committed so CI needs no live database.
+Timestamps are RFC 3339 UTC strings.
 
 ### Users and sessions (ADR-004)
 
