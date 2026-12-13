@@ -30,8 +30,24 @@ repo is public (docs/SPEC.md §2, docs/ARCHITECTURE.md ADR-008).
 
 ## Secrets (or keep them in `.env` only — never both)
 
-- SilverBullet auth token: `<sb-token>`
-- silverbullet-mcp token: `<mcp-token>`
+- SilverBullet API token: `<sb-token>` — for multi-space SilverBullet v3
+  this is a **dashboard-issued API token** with access to the campaign
+  space (see the SilverBullet section below); it authorizes the app's
+  server-side API access (used from M5) and silverbullet-mcp.
+- silverbullet-mcp client token: `<mcp-token>`
+- SilverBullet admin account (the wizard's admin user; owned by the owner)
+
+## SilverBullet v3 specifics
+
+- One-time setup wizard at `http://<lan-host>:8092/.setup/` (fresh space):
+  creates the admin account and the campaign space.
+- The campaign space must be bound at the path prefix `/notes`
+  (spaces.json `binding.prefix`) to match the app's `/notes` proxy path
+  (ADR-002; verified against v3's native space-prefix support).
+- The browser-facing notes panel uses SilverBullet's own user accounts
+  (`.auth` page inside the panel); create accounts for the group in the
+  SilverBullet dashboard, or set the space's anonymous access policy
+  explicitly in `spaces.json` — owner's choice.
 
 ## Host paths
 
