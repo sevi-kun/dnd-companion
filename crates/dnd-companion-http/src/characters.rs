@@ -127,6 +127,17 @@ pub async fn create_character(
         .ok_or_else(|| anyhow::anyhow!("created character not found"))
 }
 
+/// Outcome of a revision-checked update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    Updated,
+    /// No such character for this user (404 semantics).
+    NotFound,
+    /// The revision moved since it was read (409 semantics — the offline-sync
+    /// conflict case, ADR-005).
+    Conflict,
+}
+
 /// Replaces the sheet of a character (revision + 1, updated_at bumped).
 /// The ruleset is taken from the stored row — never from the request — so it
 /// is immutable after creation.
@@ -155,6 +166,43 @@ pub async fn update_character_sheet(
         return Ok(None);
     }
     get_character(pool, user_id, id).await
+}
+
+/// Revision-checked replace: the `WHERE` clause carries the expected
+/// revision, so the check-and-write is one atomic statement (no TOCTOU
+/// between two racing syncs/overrides). Used by the offline sync path and
+/// the override endpoint.
+pub async fn update_character_sheet_at_revision(
+    pool: &sqlx::SqlitePool,
+    user_id: i64,
+    id: i64,
+    expected_revision: i64,
+    sheet: &Sheet,
+) -> anyhow::Result<UpdateOutcome> {
+    let canonical = canonical_json(sheet)?;
+    let json = String::from_utf8(canonical)?;
+    let now = auth::now_rfc3339()?;
+    let res = sqlx::query(
+        "UPDATE characters
+         SET name = ?, sheet_json = ?, revision = revision + 1, updated_at = ?
+         WHERE id = ? AND user_id = ? AND archived_at IS NULL AND revision = ?",
+    )
+    .bind(&sheet.name)
+    .bind(&json)
+    .bind(&now)
+    .bind(id)
+    .bind(user_id)
+    .bind(expected_revision)
+    .execute(pool)
+    .await?;
+    if res.rows_affected() > 0 {
+        return Ok(UpdateOutcome::Updated);
+    }
+    // Distinguish 404 from 409: the row exists (for this user) or not.
+    match get_character(pool, user_id, id).await? {
+        Some(_) => Ok(UpdateOutcome::Conflict),
+        None => Ok(UpdateOutcome::NotFound),
+    }
 }
 
 /// Archives (soft-deletes) a character, scoped by user.

@@ -649,8 +649,19 @@ pub async fn override_(
             .insert("HX-Reswap", header::HeaderValue::from_static("outerHTML"));
         return resp;
     }
-    match characters::update_character_sheet(state.pool(), user.user_id, id, &sheet).await {
-        Ok(Some(new_row)) => {
+    match characters::update_character_sheet_at_revision(
+        state.pool(),
+        user.user_id,
+        id,
+        row.revision,
+        &sheet,
+    )
+    .await
+    {
+        Ok(characters::UpdateOutcome::Updated) => {
+            let Some(new_row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
+                return not_found();
+            };
             let cell = find_cell(&new_row, &form.path, None);
             let tpl = FieldRowTemplate {
                 character_id: id,
@@ -667,7 +678,27 @@ pub async fn override_(
             );
             resp
         }
-        Ok(None) => not_found(),
+        Ok(characters::UpdateOutcome::NotFound) => not_found(),
+        Ok(characters::UpdateOutcome::Conflict) => {
+            // The sheet moved since the form was rendered: re-render the
+            // current cell so the user sees the fresh computed value.
+            let Some(fresh) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
+                return not_found();
+            };
+            let cell = find_cell(
+                &fresh,
+                &form.path,
+                Some("sheet changed since this page loaded — value not applied".to_string()),
+            );
+            let mut resp = templates::render(FieldRowTemplate {
+                character_id: id,
+                cell,
+            });
+            *resp.status_mut() = StatusCode::CONFLICT;
+            resp.headers_mut()
+                .insert("HX-Reswap", header::HeaderValue::from_static("outerHTML"));
+            resp
+        }
         Err(err) => {
             tracing::error!(%err, "override update failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -1141,8 +1172,19 @@ pub async fn sync(
             return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response();
         }
     }
-    match characters::update_character_sheet(state.pool(), user.user_id, id, &sheet).await {
-        Ok(Some(new_row)) => {
+    match characters::update_character_sheet_at_revision(
+        state.pool(),
+        user.user_id,
+        id,
+        row.revision,
+        &sheet,
+    )
+    .await
+    {
+        Ok(characters::UpdateOutcome::Updated) => {
+            let Some(new_row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
+                return not_found();
+            };
             let mut resp = Json(SyncOk {
                 revision: new_row.revision,
             })
@@ -1155,7 +1197,25 @@ pub async fn sync(
             }
             resp
         }
-        Ok(None) => not_found(),
+        Ok(characters::UpdateOutcome::NotFound) => not_found(),
+        Ok(characters::UpdateOutcome::Conflict) => {
+            // Lost the race: answer 409 with the current sheet so the client
+            // can rebase (ADR-005).
+            let sheet = row
+                .sheet()
+                .ok()
+                .as_ref()
+                .map(importexport::sheet_value)
+                .unwrap_or(Value::Null);
+            (
+                StatusCode::CONFLICT,
+                Json(SyncConflict {
+                    revision: row.revision,
+                    sheet,
+                }),
+            )
+                .into_response()
+        }
         Err(err) => {
             tracing::error!(%err, "sync update failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
