@@ -1,0 +1,405 @@
+//! Route-level integration tests for the M1 skeleton: auth allowlist, the
+//! full login flow, CSRF enforcement, login lockout, and the reverse-proxy
+//! path guards. The real SQLite pool runs against a tempdir; the proxy is
+//! exercised against a canned upstream server.
+//!
+//! clippy's `allow-unwrap-in-tests` only covers `#[cfg(test)]` code, not
+//! integration-test crates; the spec's "no unwrap/expect outside tests"
+//! rule covers this file, so the lints are allowed here explicitly.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::net::SocketAddr;
+use std::str::FromStr;
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderMap, Request, StatusCode};
+use dnd_companion_http::auth::{self, LoginRateLimiter};
+use dnd_companion_http::state::{AppState, HttpSettings};
+use dnd_companion_http::{CSRF_HEADER, LOGIN_CSRF_COOKIE, SESSION_COOKIE, router};
+use tower::ServiceExt;
+use url::Url;
+
+const STRONG_PASSWORD: &str = "correct-horse-battery";
+
+struct TestApp {
+    app: axum::Router,
+    _dir: tempfile::TempDir,
+    pool: sqlx::SqlitePool,
+}
+
+fn base_settings() -> HttpSettings {
+    HttpSettings {
+        public_base_url: Url::parse("https://dnd.example.com").unwrap(),
+        trusted_proxy: true,
+        cookie_secure: true,
+        docs_2014_url: Url::parse("http://127.0.0.1:9").unwrap(),
+        docs_2024_url: Url::parse("http://127.0.0.1:9").unwrap(),
+        notes_url: Url::parse("http://127.0.0.1:9").unwrap(),
+    }
+}
+
+async fn test_app_with(settings: HttpSettings) -> TestApp {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("test.db");
+    let url = format!("sqlite://{}?mode=rwc", db_path.display());
+    let options = sqlx::sqlite::SqliteConnectOptions::from_str(&url)
+        .expect("db url")
+        .create_if_missing(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .foreign_keys(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .expect("pool");
+    sqlx::migrate!("../dnd-companion-app/migrations")
+        .run(&pool)
+        .await
+        .expect("migrations");
+    let state = AppState::new(pool.clone(), settings, LoginRateLimiter::new()).unwrap();
+    TestApp {
+        app: router(state),
+        _dir: dir,
+        pool,
+    }
+}
+
+async fn test_app() -> TestApp {
+    test_app_with(base_settings()).await
+}
+
+/// Sends a request through the router (ConnectInfo provided like the real
+/// server does via `into_make_service_with_connect_info`).
+async fn send(
+    app: &TestApp,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, HeaderMap, String) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let mut request = builder.body(Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 44444))));
+    let response = app.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
+async fn post_login(
+    app: &TestApp,
+    cookie: &str,
+    token: &str,
+    username: &str,
+    password: &str,
+) -> (StatusCode, HeaderMap, String) {
+    let form = format!("csrf_token={token}&username={username}&password={password}");
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/login")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("cookie", cookie)
+        .body(Body::from(form))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 44444))));
+    let response = app.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Extracts the hidden CSRF field and the matching cookie from a login page.
+fn login_form_values(headers: &HeaderMap, body: &str) -> (String, String) {
+    let cookie = headers
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|c| c.split(';').next())
+        .unwrap_or_default()
+        .to_string();
+    let token = body
+        .split("name=\"csrf_token\" value=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default()
+        .to_string();
+    (cookie, token)
+}
+
+async fn login(app: &TestApp, username: &str, password: &str) -> String {
+    let (_, headers, body) = send(app, "GET", "/login", &[]).await;
+    let (cookie, token) = login_form_values(&headers, &body);
+    let (status, headers, _) = post_login(app, &cookie, &token, username, password).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "login should succeed");
+    headers
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|c| c.split(';').next())
+        .unwrap()
+        .to_string()
+}
+
+/// The CSRF token embedded in the dashboard body (hx-headers).
+fn csrf_from_dashboard(body: &str) -> String {
+    body.split(r#"X-CSRF-Token": ""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default()
+        .to_string()
+}
+
+async fn create_owner(app: &TestApp, name: &str) {
+    auth::create_user(&app.pool, name, STRONG_PASSWORD, "owner")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn unauthenticated_routes_redirect_or_401() {
+    let app = test_app().await;
+    let (status, headers, _) = send(&app, "GET", "/", &[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers.get("location").unwrap(), "/login");
+
+    // Non-HTML methods get 401, not a redirect.
+    let (status, _, _) = send(&app, "POST", "/logout", &[]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Public allowlist.
+    let (status, _, body) = send(&app, "GET", "/healthz", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("\"status\":\"ok\""));
+    for path in ["/static/style.css", "/sw.js", "/login"] {
+        let (status, _, _) = send(&app, "GET", path, &[]).await;
+        assert_eq!(status, StatusCode::OK, "public path {path}");
+    }
+
+    // Security headers are present on app responses.
+    let (_, headers, _) = send(&app, "GET", "/login", &[]).await;
+    assert!(headers.contains_key("content-security-policy"));
+    assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(headers.get("referrer-policy").unwrap(), "no-referrer");
+    assert_eq!(headers.get("x-frame-options").unwrap(), "SAMEORIGIN");
+}
+
+#[tokio::test]
+async fn static_assets_reject_unknown_paths() {
+    let app = test_app().await;
+    // Traversal attempts can only ever miss the fixed asset table
+    // (assets are compiled in; there is no filesystem to escape).
+    for path in [
+        "/static/../Cargo.toml",
+        "/static/..%2fcargo",
+        "/static/nope.js",
+    ] {
+        let (status, _, _) = send(&app, "GET", path, &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "path {path}");
+    }
+}
+
+#[tokio::test]
+async fn login_requires_matching_double_submit_pair() {
+    let app = test_app().await;
+    create_owner(&app, "meridia").await;
+
+    // Cookie present but mismatching form token → rejected.
+    let (_, headers, _) = send(&app, "GET", "/login", &[]).await;
+    let (cookie, _) = login_form_values(&headers, "");
+    let (status, _, _) =
+        post_login(&app, &cookie, "not-the-token", "meridia", STRONG_PASSWORD).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Matching pair on an unknown user also fails (with the dummy-hash
+    // timing equalization path).
+    let (_, headers, body) = send(&app, "GET", "/login", &[]).await;
+    let (cookie, token) = login_form_values(&headers, &body);
+    let (status, _, _) = post_login(&app, &cookie, &token, "ghost", STRONG_PASSWORD).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Missing cookie entirely → rejected.
+    let (status, _, _) = post_login(&app, "", &token, "meridia", STRONG_PASSWORD).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn full_login_flow_and_session() {
+    let app = test_app().await;
+    create_owner(&app, "meridia").await;
+
+    let session_cookie = login(&app, "meridia", STRONG_PASSWORD).await;
+    assert!(session_cookie.starts_with(SESSION_COOKIE));
+
+    // Wrong password does not grant a session.
+    let (_, headers, body) = send(&app, "GET", "/login", &[]).await;
+    let (cookie, token) = login_form_values(&headers, &body);
+    let (status, _, _) = post_login(&app, &cookie, &token, "meridia", "wrong-password-123").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Authenticated dashboard shows the user and embeds the CSRF token.
+    let (status, _, body) = send(&app, "GET", "/", &[("cookie", &session_cookie)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("meridia"));
+    assert!(body.contains("Character sheet"));
+    let csrf = csrf_from_dashboard(&body);
+    assert_eq!(csrf.len(), 64, "csrf token embedded");
+
+    // Logout without CSRF header → 403 (CWE-352).
+    let (status, _, _) = send(&app, "POST", "/logout", &[("cookie", &session_cookie)]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Logout with the header → session cleared.
+    let (status, headers, _) = send(
+        &app,
+        "POST",
+        "/logout",
+        &[("cookie", &session_cookie), (CSRF_HEADER, &csrf)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(
+        headers
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+
+    // The session no longer authorizes requests.
+    let (status, _, _) = send(&app, "GET", "/", &[("cookie", &session_cookie)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn login_lockout_engages() {
+    let app = test_app().await;
+    create_owner(&app, "victim").await;
+
+    for _ in 0..5 {
+        let (_, headers, body) = send(&app, "GET", "/login", &[]).await;
+        let (cookie, token) = login_form_values(&headers, &body);
+        let (status, _, _) =
+            post_login(&app, &cookie, &token, "victim", "wrong-password-123").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    // 6th attempt is locked out even with the right password.
+    let (_, headers, body) = send(&app, "GET", "/login", &[]).await;
+    let (cookie, token) = login_form_values(&headers, &body);
+    let (status, headers, _) = post_login(&app, &cookie, &token, "victim", STRONG_PASSWORD).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(headers.contains_key("retry-after"));
+}
+
+#[tokio::test]
+async fn proxy_rejects_traversal_and_escapes() {
+    let app = test_app().await;
+    create_owner(&app, "meridia").await;
+    let session_cookie = login(&app, "meridia", STRONG_PASSWORD).await;
+
+    // Traversal attempts are rejected with 400 before any upstream call.
+    for path in [
+        "/docs/2024/..",
+        "/docs/2024/../secrets",
+        "/docs/2024/a/../b",
+        "/docs/2024/%2e%2e",
+        "/docs/2024/%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+        "/docs/2024/%00",
+        "/docs/2024/a%00b",
+    ] {
+        let (status, _, _) = send(&app, "GET", path, &[("cookie", &session_cookie)]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "path {path}");
+    }
+
+    // Unauthenticated proxy access is blocked by the auth middleware.
+    let (status, _, _) = send(&app, "GET", "/docs/2024/", &[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+}
+
+/// Spawns a canned upstream that serves one request and reports what it saw.
+async fn spawn_upstream(
+    body: &'static str,
+) -> (tokio::sync::oneshot::Receiver<String>, SocketAddr) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 16384];
+        let n = socket.read(&mut buf).await.unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nX-Upstream: yes\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+        let _ = tx.send(request);
+    });
+    (rx, addr)
+}
+
+#[tokio::test]
+async fn proxy_forwards_to_upstream_and_strips_session_cookie() {
+    let (upstream_rx, upstream_addr) = spawn_upstream("hello from upstream").await;
+    let mut settings = base_settings();
+    settings.notes_url = Url::parse(&format!("http://{upstream_addr}")).unwrap();
+    let app = test_app_with(settings).await;
+    create_owner(&app, "meridia").await;
+    let session_cookie = login(&app, "meridia", STRONG_PASSWORD).await;
+
+    let (status, headers, body) = send(
+        &app,
+        "GET",
+        "/notes/index.md?x=1",
+        &[("cookie", &session_cookie)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "proxy should forward");
+    assert_eq!(body, "hello from upstream");
+    assert_eq!(headers.get("x-upstream").unwrap(), "yes");
+
+    let upstream = upstream_rx.await.unwrap();
+    assert!(
+        upstream.starts_with("GET /index.md?x=1 "),
+        "upstream saw: {upstream}"
+    );
+    // The app's own cookies must not be forwarded to internal services.
+    assert!(!upstream.contains(SESSION_COOKIE));
+    assert!(!upstream.contains(LOGIN_CSRF_COOKIE));
+    assert!(
+        upstream
+            .to_ascii_lowercase()
+            .contains("x-forwarded-proto: https")
+    );
+    // No security-header CSP was added to the proxied response (upstream
+    // owns its headers; see middleware).
+    assert!(!headers.contains_key("content-security-policy"));
+}
+
+#[tokio::test]
+async fn dummy_hash_is_parseable_phc_string() {
+    // Timing equalization only works if the dummy hash actually runs the
+    // argon2 verifier; assert it parses.
+    use argon2::password_hash::phc::PasswordHash;
+    assert!(PasswordHash::new(dnd_companion_http::auth::dummy_hash_for_timing()).is_ok());
+    // And it rejects every input password.
+    assert!(!auth::verify_password(
+        dnd_companion_http::auth::dummy_hash_for_timing(),
+        "anything"
+    ));
+}
