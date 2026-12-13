@@ -382,6 +382,11 @@ dependencies = [
 [[package]]
 name = "dnd-companion-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "dnd-companion-http"
@@ -391,6 +396,7 @@ dependencies = [
  "argon2",
  "askama",
  "axum",
+ "dnd-companion-core",
  "getrandom 0.3.4",
  "reqwest",
  "serde",

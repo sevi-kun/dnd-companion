@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>{{ view.name }} — dnd-companion</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="print-page">
+    <main class="print-sheet">
+        <header class="sheet-header">
+            <div>
+                <h1 class="sheet-name">{{ view.name }}</h1>
+                <p class="sheet-sub">
+                    <span class="badge">{{ view.ruleset }}</span>
+                    <span>Level {{ view.level }}{% if !view.classes.is_empty() %} · {{ view.classes|join(", ") }}{% endif %}</span>
+                    {% if let Some(sp) = view.species %}<span>Species {{ sp }}</span>{% endif %}
+                    {% if let Some(bg) = view.background %}<span>Background {{ bg }}</span>{% endif %}
+                </p>
+            </div>
+        </header>
+
+        <section class="sheet-section">
+            <h3>Abilities</h3>
+            <table class="sheet-table">
+                <thead><tr><th>Ability</th><th>Score</th><th>Modifier</th></tr></thead>
+                <tbody>
+                {% for row in view.ability_rows %}
+                <tr>
+                    <td>{{ row.ability }}</td><td>{{ row.score }}</td>
+                    <td>{{ row.mod_cell.value }}{% if row.mod_cell.overridden %} (edited){% endif %}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </section>
+
+        <section class="sheet-section">
+            <h3>Vitals</h3>
+            <table class="sheet-table">
+                <tbody>
+                {% for cell in view.stat_cells %}
+                <tr>
+                    <td>{{ cell.label }}</td>
+                    <td>{{ cell.value }}{% if cell.overridden %} <em>(edited{% if let Some(c) = cell.computed %}; computed {{ c }}{% endif %})</em>{% endif %}</td>
+                </tr>
+                {% endfor %}
+                <tr><td>Speed</td><td>{{ view.speed.unwrap_or(0) }}</td></tr>
+                <tr><td>HP</td><td>{{ view.hit_points.current }}/{{ view.hit_points.max }}{% if view.hit_points.temporary > 0 %} (+{{ view.hit_points.temporary }} temp){% endif %}</td></tr>
+                <tr><td>Inspiration</td><td>{% if view.inspiration %}yes{% else %}no{% endif %}</td></tr>
+                <tr><td>Death saves</td><td>{{ view.death_saves.0 }}✓ / {{ view.death_saves.1 }}✗</td></tr>
+                </tbody>
+            </table>
+            {% if !view.carrying_note.is_empty() %}<p class="hint">{{ view.carrying_note }}</p>{% endif %}
+        </section>
+
+        <section class="sheet-section">
+            <h3>Skills</h3>
+            <table class="sheet-table">
+                <tbody>
+                {% for row in view.skill_rows %}
+                <tr><td>{{ row.skill }} <em>({{ row.proficiency }})</em></td><td>{{ row.mod_cell.value }}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </section>
+
+        {% if !view.attacks.is_empty() %}
+        <section class="sheet-section">
+            <h3>Attacks</h3>
+            <table class="sheet-table">
+                <thead><tr><th>Attack</th><th>Ability</th><th>Prof</th><th>Bonus</th><th>Damage</th></tr></thead>
+                <tbody>
+                {% for a in view.attacks %}
+                <tr><td>{{ a.name }}</td><td>{{ a.ability }}</td><td>{% if a.proficient %}✓{% endif %}</td>
+                    <td>{{ a.bonus_cell.value }}{% if a.bonus_cell.overridden %} (edited){% endif %}</td>
+                    <td>{{ a.damage }}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </section>
+        {% endif %}
+
+        {% if !view.spells.is_empty() %}
+        <section class="sheet-section"><h3>Spells</h3>
+            <ul class="ref-list">{% for s in view.spells %}<li>{{ s }}</li>{% endfor %}</ul>
+        </section>
+        {% endif %}
+        {% if !view.features.is_empty() %}
+        <section class="sheet-section"><h3>Features</h3>
+            <ul class="ref-list">{% for f in view.features %}<li>{{ f }}</li>{% endfor %}</ul>
+        </section>
+        {% endif %}
+        {% if !view.inventory.is_empty() %}
+        <section class="sheet-section">
+            <h3>Inventory</h3>
+            <table class="sheet-table">
+                <thead><tr><th>Item</th><th>Qty</th><th>Wt</th><th>Notes</th></tr></thead>
+                <tbody>
+                {% for i in view.inventory %}
+                <tr><td>{{ i.item }}</td><td>{{ i.qty }}</td>
+                    <td>{% if let Some(w) = i.weight %}{{ w }} lb{% endif %}</td><td>{{ i.notes }}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </section>
+        {% endif %}
+
+        <section class="sheet-section">
+            <h3>Purse</h3>
+            <p class="purse">{{ view.currency.cp }} cp · {{ view.currency.sp }} sp · {{ view.currency.ep }} ep · {{ view.currency.gp }} gp · {{ view.currency.pp }} pp</p>
+        </section>
+
+        {% if !view.notes.is_empty() %}
+        <section class="sheet-section"><h3>Notes</h3><p class="sheet-notes">{{ view.notes }}</p></section>
+        {% endif %}
+    </main>
+</body>
+</html>

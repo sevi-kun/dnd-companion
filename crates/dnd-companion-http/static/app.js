@@ -1,18 +1,23 @@
-// dnd-companion — dashboard shell behavior (M1 skeleton).
+// dnd-companion — dashboard shell behavior.
 // Vanilla JS only (spec §2: no SPA framework, no build toolchain).
 // Responsibilities:
 //   - docs / notes / chat panel toggles, keyboard shortcuts
 //   - panel state + sizes persisted in localStorage (spec §4.1)
-//   - docs edition toggle (2014/2024) with per-edition last-URL restore
+//   - docs edition toggle (2014/2024) with per-edition last-URL restore;
+//     defaults to the active character's ruleset (spec §4.3) unless the
+//     user has manually pinned an edition
 //   - docs quick-search: hash deep-links (name|source); index-backed search arrives in M3
-//   - service-worker registration (ADR-005 foundation)
+//   - service-worker registration (ADR-005)
+//   - M2 offline foundation (ADR-005): the last-loaded sheet snapshot and the
+//     field-level edit queue live in IndexedDB; queued edits sync against the
+//     sheet revision on reconnect. The full spec §7.1 acceptance is M5.
 "use strict";
 
 (function () {
     const LS_KEY = "dnd-panel-state-v1";
 
     const state = {
-        docs: { open: false, edition: "2024", width: null, url: {} },
+        docs: { open: false, edition: "2024", editionPinned: false, width: null, url: {} },
         notes: { open: false, width: null, url: null },
         chat: { open: false },
     };
@@ -50,11 +55,20 @@
 
     function applyPanelState() {
         setPanel("docs", state.docs.open);
-        setPanel("notes", state.notes.open);
+        setPanel("notes", state.docs.open ? state.notes.open : state.notes.open);
         setPanel("chat", state.chat.open);
-        setEdition(state.docs.edition, false);
+        setEdition(currentEdition(), false);
         if (state.docs.width) applyWidth("docs-panel", state.docs.width);
         if (state.notes.width) applyWidth("notes-panel", state.notes.width);
+    }
+
+    // The docs edition: the user's pinned choice wins; otherwise the active
+    // character's ruleset (body[data-docs-edition], updated on sheetChanged).
+    function currentEdition() {
+        if (state.docs.editionPinned) return state.docs.edition;
+        const fromChar = document.body.dataset.docsEdition;
+        if (fromChar === "2014" || fromChar === "2024") return fromChar;
+        return state.docs.edition;
     }
 
     function setPanel(name, open) {
@@ -63,7 +77,7 @@
         const toggle = $("toggle-" + name);
         if (panel) panel.hidden = !open;
         if (toggle) toggle.setAttribute("aria-pressed", String(open));
-        document.body.classList.toggle(name + "-open", open, );
+        document.body.classList.toggle(name + "-open", open);
         const layout = $("layout");
         if (layout) {
             layout.classList.toggle(name + "-open", open);
@@ -83,7 +97,7 @@
     }
 
     function docsUrl() {
-        const ed = state.docs.edition;
+        const ed = currentEdition();
         const saved = state.docs.url && state.docs.url[ed];
         // Restored URLs must stay inside this origin's docs proxy paths.
         if (saved && saved.startsWith("/docs/" + ed + "/")) return saved;
@@ -96,8 +110,9 @@
         return "/notes/";
     }
 
-    function setEdition(edition, focusFrame) {
+    function setEdition(edition, focusFrame, pin) {
         state.docs.edition = edition;
+        if (pin) state.docs.editionPinned = true;
         $("docs-ed-2024").setAttribute("aria-pressed", String(edition === "2024"));
         $("docs-ed-2014").setAttribute("aria-pressed", String(edition === "2014"));
         const frame = $("docs-frame");
@@ -115,9 +130,9 @@
             try {
                 const url = $("docs-frame").contentWindow.location.pathname +
                     ($("docs-frame").contentWindow.location.search || "") +
-                    $("docs-frame").contentWindow.location.hash || "";
+                    ($("docs-frame").contentWindow.location.hash || "");
                 if (url.startsWith("/docs/")) {
-                    const ed = state.docs.edition;
+                    const ed = currentEdition();
                     state.docs.url = state.docs.url || {};
                     state.docs.url[ed] = url;
                     saveState();
@@ -130,7 +145,7 @@
             try {
                 const url = $("notes-frame").contentWindow.location.pathname +
                     ($("notes-frame").contentWindow.location.search || "") +
-                    $("notes-frame").contentWindow.location.hash || "";
+                    ($("notes-frame").contentWindow.location.hash || "");
                 if (url.startsWith("/notes/")) {
                     state.notes.url = url;
                     saveState();
@@ -167,10 +182,241 @@
             return;
         }
         if (!state.docs.open) setPanel("docs", true);
-        const ed = state.docs.edition;
+        const ed = currentEdition();
         const url = "/docs/" + ed + "/" + page + "#" + hash;
         $("docs-frame").src = encodeURI(url);
         hint.textContent = "Jumped to " + page + "#" + hash + ". Full search arrives with the rules index (M3).";
+    }
+
+    // --- Offline foundation (ADR-005, M2) ------------------------------------
+    // IndexedDB holds the last-loaded sheet snapshot (keyed by character id)
+    // and the field-level edit queue. Mutating character requests made
+    // while offline are queued as patches tagged with the base revision; on
+    // reconnect they are pushed sequentially to /characters/{id}/sync.
+
+    const DB_NAME = "dnd-offline-v1";
+    let dbPromise = null;
+
+    function openDb() {
+        if (dbPromise) return dbPromise;
+        dbPromise = new Promise((resolve, reject) => {
+            if (!("indexedDB" in window)) {
+                reject(new Error("IndexedDB unavailable"));
+                return;
+            }
+            const req = indexedDB.open(DB_NAME, 1);
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains("sheet")) db.createObjectStore("sheet");
+                if (!db.objectStoreNames.contains("queue")) {
+                    db.createObjectStore("queue", { keyPath: "qid", autoIncrement: true });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+        });
+        return dbPromise;
+    }
+
+    function dbPut(store, value) {
+        return openDb().then((db) => new Promise((resolve, reject) => {
+            const tx = db.transaction(store, "readwrite");
+            tx.objectStore(store).put(value);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        }));
+    }
+
+    function dbGetAll(store) {
+        return openDb().then((db) => new Promise((resolve, reject) => {
+            const tx = db.transaction(store, "readonly");
+            const req = tx.objectStore(store).getAll();
+            req.onsuccess = () => resolve(req.result || []);
+            req.onerror = () => reject(req.error);
+        }));
+    }
+
+    function dbDelete(store, key) {
+        return openDb().then((db) => new Promise((resolve, reject) => {
+            const tx = db.transaction(store, "readwrite");
+            if (key === undefined) tx.objectStore(store).clear();
+            else tx.objectStore(store).delete(key);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        }));
+    }
+
+    function paneInfo() {
+        const pane = $("sheet-pane");
+        if (!pane || !pane.dataset.characterId) return null;
+        return {
+            characterId: Number(pane.dataset.characterId),
+            revision: Number(pane.dataset.revision || 0),
+        };
+    }
+
+    // Fetch the server snapshot and store it (the offline-readable copy).
+    function snapshotCurrentSheet() {
+        const info = paneInfo();
+        if (!info) return Promise.resolve();
+        return fetch("/characters/" + info.characterId + "/sheet.json", { credentials: "same-origin" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((snap) => {
+                if (!snap) return;
+                return dbPut("sheet", {
+                    characterId: info.characterId,
+                    revision: snap.revision,
+                    sheet: snap.sheet,
+                    derived: snap.derived,
+                    savedAt: Date.now(),
+                });
+            })
+            .catch(() => { /* offline: keep the last snapshot */ });
+    }
+
+    function setOfflineBadge() {
+        const el = $("offline-status");
+        if (el) el.hidden = navigator.onLine;
+    }
+
+    // Queue one field-level patch for the active character.
+    function queuePatch(characterId, baseRevision, patch) {
+        return dbPut("queue", {
+            characterId,
+            baseRevision,
+            patch,
+            queuedAt: Date.now(),
+        }).catch(() => { /* queue is best-effort */ });
+    }
+
+    // Extract a patch from a submitted form element.
+    function patchFromForm(form) {
+        const data = new FormData(form);
+        const action = form.getAttribute("action") || "";
+        const m = action.match(/^\/characters\/(\d+)(\/override)?$/);
+        if (!m) return null;
+        const characterId = Number(m[1]);
+        if (action.endsWith("/override")) {
+            return {
+                characterId,
+                patch: {
+                    path: String(data.get("path") || ""),
+                    op: String(data.get("op") || "set"),
+                    value: data.get("value") === null ? null : scalar(String(data.get("value"))),
+                },
+            };
+        }
+        // Whole-form update (create/edit): replay as one form:update patch.
+        const value = {};
+        for (const key of new Set(data.keys())) {
+            value[key] = data.getAll(key).map(String);
+        }
+        return { characterId, patch: { path: "form:update", op: "set", value } };
+    }
+
+    function scalar(s) {
+        if (/^-?\d+$/.test(s)) return Number(s);
+        if (s === "true") return true;
+        if (s === "false") return false;
+        return s;
+    }
+
+    // Flush the queue for a character: POST the patches with the base
+    // revision of the oldest entry; on 409 rebase onto the server revision
+    // (field-level last-write-wins — the full conflict UI is M5).
+    function flushQueue(characterId) {
+        return dbGetAll("queue").then((entries) => {
+            const mine = entries.filter((e) => e.characterId === characterId);
+            if (!mine.length) return Promise.resolve();
+            mine.sort((a, b) => a.queuedAt - b.queuedAt);
+            const baseRevision = mine[0].baseRevision;
+            const patches = mine.map((e) => e.patch);
+            return fetch("/characters/" + characterId + "/sync", {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-CSRF-Token": document.body.getAttribute("hx-headers")
+                        ? JSON.parse(document.body.getAttribute("hx-headers"))["X-CSRF-Token"]
+                        : "",
+                },
+                body: JSON.stringify({ base_revision: baseRevision, patches }),
+            }).then((resp) => {
+                if (resp.status === 409) {
+                    return resp.json().then((conflict) => {
+                        // Rebase: server revision wins as the new base; retry once.
+                        return dbPut("sheet", {
+                            characterId,
+                            revision: conflict.revision,
+                            sheet: conflict.sheet,
+                            savedAt: Date.now(),
+                        }).then(() => {
+                            const retry = mine.map((e) => Object.assign({}, e, { baseRevision: conflict.revision }));
+                            return Promise.all(retry.map((e) => dbPut("queue", e))).then(() => {
+                                const info = paneInfo();
+                                if (info) info.revision = conflict.revision;
+                                return flushQueue(characterId);
+                            });
+                        });
+                    });
+                }
+                if (!resp.ok) return Promise.resolve(); // leave queued; retried on next online event
+                return resp.json().then((ok) => {
+                    const info = paneInfo();
+                    if (info && info.characterId === characterId) {
+                        $("sheet-pane").dataset.revision = String(ok.revision);
+                    }
+                    return Promise.all(mine.map((e) => dbDelete("queue", e.qid))).then(() => snapshotCurrentSheet());
+                });
+            });
+        }).catch(() => { /* sync is best-effort; the queue persists */ });
+    }
+
+    function wireOffline() {
+        window.addEventListener("online", () => {
+            setOfflineBadge();
+            const info = paneInfo();
+            if (info) flushQueue(info.characterId);
+        });
+        window.addEventListener("offline", setOfflineBadge);
+        setOfflineBadge();
+
+        // Queue character mutations while offline (HTMX would fail).
+        document.body.addEventListener("htmx:beforeRequest", (event) => {
+            const info = paneInfo();
+            const detail = event.detail;
+            const elt = detail.elt;
+            if (!info || !elt || !elt.form) return;
+            if (elt.form.getAttribute("hx-post") !== null || elt.getAttribute("hx-post") !== null) {
+                const path = new URL(detail.requestConfig.path, location.origin).pathname;
+                if (!path.startsWith("/characters/")) return;
+                if (navigator.onLine) return;
+                const parsed = patchFromForm(elt.form || elt);
+                if (!parsed) return;
+                event.preventDefault();
+                queuePatch(info.characterId, info.revision, parsed.patch);
+                setOfflineBadge();
+            }
+        });
+
+        // Sheet changed (activation) or updated (edit/override/sync): refresh
+        // the snapshot and the docs-edition default.
+        document.body.addEventListener("sheetChanged", (event) => {
+            const d = event.detail || {};
+            if (d.ruleset) {
+                document.body.dataset.docsEdition = d.ruleset;
+                if (!state.docs.editionPinned) setEdition(d.ruleset, false);
+            }
+            snapshotCurrentSheet();
+        });
+        document.body.addEventListener("sheetUpdated", (event) => {
+            const d = event.detail || {};
+            const pane = $("sheet-pane");
+            if (pane && d.characterId && Number(pane.dataset.characterId) === d.characterId && d.revision) {
+                pane.dataset.revision = String(d.revision);
+            }
+            snapshotCurrentSheet();
+        });
     }
 
     // --- Wiring -------------------------------------------------------------
@@ -181,8 +427,10 @@
         $("toggle-chat").addEventListener("click", () => setPanel("chat", !state.chat.open));
         $("docs-close").addEventListener("click", () => setPanel("docs", false));
         $("notes-close").addEventListener("click", () => setPanel("notes", false));
-        $("docs-ed-2024").addEventListener("click", () => setEdition("2024", true));
-        $("docs-ed-2014").addEventListener("click", () => setEdition("2014", true));
+        // Manual edition choice pins the toggle (spec §4.3: it still defaults
+        // to the active character's ruleset until pinned).
+        $("docs-ed-2024").addEventListener("click", () => setEdition("2024", true, true));
+        $("docs-ed-2014").addEventListener("click", () => setEdition("2014", true, true));
         $("docs-search-go").addEventListener("click", quickSearch);
         $("docs-search").addEventListener("keydown", (event) => {
             if (event.key === "Enter") { event.preventDefault(); quickSearch(); }
@@ -203,7 +451,8 @@
         // Keyboard shortcuts (spec §6: everything reachable without a mouse).
         document.addEventListener("keydown", (event) => {
             if (event.target instanceof HTMLInputElement ||
-                event.target instanceof HTMLTextAreaElement) return;
+                event.target instanceof HTMLTextAreaElement ||
+                event.target instanceof HTMLSelectElement) return;
             if (event.altKey || event.ctrlKey || event.metaKey) return;
             switch (event.key.toLowerCase()) {
                 case "d": setPanel("docs", !state.docs.open); break;
@@ -213,6 +462,7 @@
         });
 
         wireIframePersistence();
+        wireOffline();
     }
 
     function registerServiceWorker() {
@@ -229,5 +479,6 @@
         wire();
         applyPanelState();
         registerServiceWorker();
+        snapshotCurrentSheet();
     });
 }());

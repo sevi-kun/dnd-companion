@@ -1,0 +1,46 @@
+{#- Import preview partial: validation errors, quarantine warnings, and the
+    field-level diff vs the target. The commit re-validates the payload from
+    scratch (this preview is never trusted). -#}
+<div class="import-preview">
+    {% if !errors.is_empty() %}
+    <h2>Import rejected</h2>
+    <ul class="form-errors" role="alert">
+        {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+    </ul>
+    {% else %}
+    <h2>Preview: {{ name }} ({{ ruleset }})</h2>
+    <p class="hint">Target: {{ target_label }}.</p>
+
+    {% if !warnings.is_empty() %}
+    <details class="warnings">
+        <summary>{{ warnings.len() }} warning(s) — unknown fields quarantined (not applied)</summary>
+        <ul>{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+
+    {% if diff.is_empty() %}
+    <p class="hint">No differences.</p>
+    {% else %}
+    <table class="diff-table">
+        <thead><tr><th>Field</th><th>Current</th><th>Imported</th></tr></thead>
+        <tbody>
+        {% for d in diff %}
+        <tr>
+            <td><code>{{ d.path }}</code></td>
+            <td>{% if let Some(o) = d.old %}<code>{{ o }}</code>{% else %}<em>—</em>{% endif %}</td>
+            <td>{% if let Some(n) = d.new %}<code>{{ n }}</code>{% else %}<em>removed</em>{% endif %}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    <form hx-post="/characters/import/commit" hx-target="#import-result" hx-swap="innerHTML">
+        <input type="hidden" name="target" value="{{ target }}">
+        <input type="hidden" name="payload" value="{{ payload }}">
+        <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Commit import</button>
+        </div>
+    </form>
+    {% endif %}
+</div>
