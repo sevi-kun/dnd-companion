@@ -25,10 +25,36 @@ just fmt-check    # verify formatting without writing
 just clippy       # lint exactly like CI (warnings are errors)
 ```
 
-Development happens inside a [distrobox](https://distrobox.it/) container while
-podman runs on the host: the justfile detects `distrobox-host-exec` and routes
-every podman call through it, so the same recipes work everywhere. Image and
-stack recipes arrive with M1.
+### Distrobox setup (spec §5.6)
+
+Development happens inside a [distrobox](https://distrobox.it/) container on
+your dev machine while podman stays on the host. One-time setup:
+
+```console
+# on the host
+distrobox create --name dnd-dev --image fedora:latest
+distrobox enter dnd-dev
+```
+
+Inside the distrobox:
+
+- **Rust toolchain**: install [rustup](https://rustup.rs/). The repo pins the
+  exact toolchain in `rust-toolchain.toml` and rustup installs it
+  automatically on the first `cargo` invocation; when bumping it, keep
+  `rust-toolchain.toml` and `.github/workflows/ci.yml` in sync.
+- **Cargo plugins**: `rustfmt` and `clippy` ship as pinned toolchain
+  components; `cargo-deny` provides the same advisory/ban/license/source
+  checks CI runs (`cargo install cargo-deny` or your package manager);
+  `just` is the recipe runner (`dnf install just`). `sqlx-cli` joins when
+  M1 lands the database layer.
+- **Editor**: use [rust-analyzer](https://rust-analyzer.github.io/). Because
+  distrobox shares `$HOME` with the host, a host-side editor sees the repo
+  and the same rustup toolchains; alternatively run the editor inside the
+  distrobox and export it to the host with `distrobox-export`.
+- **Podman**: podman runs on the host, so every podman call from inside the
+  distrobox goes through `distrobox-host-exec podman …`. The justfile
+  detects this automatically — `just podman-which` prints the command it
+  will use. Image and stack recipes arrive with M1.
 
 ## Deployment and privacy
 
