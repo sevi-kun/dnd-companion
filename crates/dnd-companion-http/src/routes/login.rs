@@ -142,7 +142,11 @@ pub async fn login_submit(
             return fail_login(&state);
         }
     };
-    if user.disabled_at.is_some() || !auth::verify_password(&user.password_hash, &form.password) {
+    // Verify always, then check the disabled flag: `||` short-circuits, so
+    // testing disabled first would answer measurably faster than a wrong
+    // password on a live account (CWE-208 timing oracle, finding #20).
+    let ok = auth::verify_password(&user.password_hash, &form.password);
+    if user.disabled_at.is_some() || !ok {
         return fail_login(&state);
     }
 

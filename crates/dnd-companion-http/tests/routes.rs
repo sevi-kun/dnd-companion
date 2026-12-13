@@ -283,6 +283,39 @@ async fn full_login_flow_and_session() {
 }
 
 #[tokio::test]
+async fn disabled_user_cannot_log_in_and_gets_no_session() {
+    // Findings #20/#22: the disabled-user branch must run the Argon2
+    // verify before deciding (no timing oracle) and must refuse login
+    // even with the correct password.
+    let app = test_app().await;
+    create_owner(&app, "gone").await;
+    // No disable CLI exists in M1; set the flag directly like an admin
+    // tool would.
+    sqlx::query("UPDATE users SET disabled_at = ? WHERE username = ?")
+        .bind("2026-12-13T00:00:00Z")
+        .bind("gone")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
+    let (_, headers, body) = send(&app, "GET", "/login", &[]).await;
+    let (cookie, token) = login_form_values(&headers, &body);
+    let (status, headers, err_body) =
+        post_login(&app, &cookie, &token, "gone", STRONG_PASSWORD).await;
+    // Correct password, disabled account → 401 with the generic message.
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(err_body.contains("Invalid username or password."));
+    // No session cookie was issued.
+    assert!(
+        headers
+            .get("set-cookie")
+            .map(|v| v.to_str().unwrap())
+            .map(|v| v.contains(SESSION_COOKIE))
+            != Some(true)
+    );
+}
+
+#[tokio::test]
 async fn login_lockout_engages() {
     let app = test_app().await;
     create_owner(&app, "victim").await;
