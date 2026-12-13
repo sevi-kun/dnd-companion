@@ -247,11 +247,12 @@ async fn full_login_flow_and_session() {
     let (status, _, _) = post_login(&app, &cookie, &token, "meridia", "wrong-password-123").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // Authenticated dashboard shows the user and embeds the CSRF token.
+    // Authenticated dashboard shows the user, the sheet pane (M2 empty state),
+    // and embeds the CSRF token.
     let (status, _, body) = send(&app, "GET", "/", &[("cookie", &session_cookie)]).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("meridia"));
-    assert!(body.contains("Character sheet"));
+    assert!(body.contains("No character yet"));
     let csrf = csrf_from_dashboard(&body);
     assert_eq!(csrf.len(), 64, "csrf token embedded");
 
