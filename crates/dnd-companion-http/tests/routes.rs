@@ -626,16 +626,14 @@ async fn spawn_upstream_put() -> (tokio::sync::oneshot::Receiver<String>, Socket
             }
             total += n;
             let text = String::from_utf8_lossy(&buf[..total]);
-            if head_end == usize::MAX {
-                if let Some(pos) = text.find("\r\n\r\n") {
-                    head_end = pos + 4;
-                    let head = &text[..pos];
-                    for line in head.split("\r\n") {
-                        if let Some(rest) =
-                            line.to_ascii_lowercase().strip_prefix("content-length:")
-                        {
-                            content_length = rest.trim().parse().unwrap_or(0);
-                        }
+            if head_end == usize::MAX
+                && let Some(pos) = text.find("\r\n\r\n")
+            {
+                head_end = pos + 4;
+                let head = &text[..pos];
+                for line in head.split("\r\n") {
+                    if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = rest.trim().parse().unwrap_or(0);
                     }
                 }
             }
