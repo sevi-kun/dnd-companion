@@ -22,7 +22,10 @@ ContainerName=dnd-companion
 Network=dnd.network
 
 # In-container bind (DND_HTTP_ADDR) and published LAN port are both 8088
-# by default; override in your .env (DND_PORT_APP for the published side).
+# by default. Quadlet cannot substitute env vars into directives: adjust
+# the PublishPort in your installed copy when you change the port. (The
+# compose file and update.sh read DND_PORT_APP from .env instead — an
+# independent key defaulting to 8088, see deploy/.env.example.)
 PublishPort=8088:8088
 
 # Your gitignored .env (copy of deploy/.env.example).
