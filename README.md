@@ -126,6 +126,10 @@ connects to the configured address and never exposes it to the browser).
 2. `cp src/deploy/.env.example .env` and fill in real values. Set
    `DND_PUBLIC_BASE_URL` to the real public hostname and
    `DND_TRUSTED_PROXY=true` (traffic arrives through the reverse proxy).
+   Note the raw `SB_AUTH_TOKEN=` / `MCP_TOKEN=` keys near the bottom: the
+   silverbullet-mcp container reads those directly from the same `.env`
+   (keep them equal to their `DND_*` twins — the mcp server refuses to
+   start without `MCP_TOKEN`).
 3. Clone the 5e.tools mirrors (the two `-img` repositories are large;
    skip them until you want images, then clone them into `img/`):
    ```console
