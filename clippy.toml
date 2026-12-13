@@ -1,0 +1,6 @@
+# clippy configuration (applies to the whole workspace).
+#
+# unwrap/expect are banned in production code via the workspace lints in
+# Cargo.toml (spec §5.1: no unwrap/expect outside tests); tests may use them.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

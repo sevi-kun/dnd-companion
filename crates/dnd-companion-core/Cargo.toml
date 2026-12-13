@@ -1,0 +1,10 @@
+[package]
+name = "dnd-companion-core"
+description = "Pure domain: character sheet model, derived-stat engine, versioned schema, import/export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

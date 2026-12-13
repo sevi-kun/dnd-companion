@@ -1,0 +1,10 @@
+[package]
+name = "dnd-companion-http"
+description = "axum routes, askama templates, vendored static assets, auth, and the docs/notes reverse-proxy routes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

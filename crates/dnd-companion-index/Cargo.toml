@@ -1,0 +1,10 @@
+[package]
+name = "dnd-companion-index"
+description = "5e.tools rules ingestion: source providers, entity extraction, tag stripping, FTS5 (+ optional embeddings)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

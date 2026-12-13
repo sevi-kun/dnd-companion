@@ -1,0 +1,7 @@
+[toolchain]
+# Pinned for reproducibility across the M0–M6 build sessions; rustup installs
+# this automatically. Bump deliberately and keep .github/workflows/ci.yml in
+# sync.
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

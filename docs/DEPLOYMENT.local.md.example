@@ -1,0 +1,40 @@
+# dnd-companion — local deployment details (TEMPLATE)
+
+Copy this file to `docs/DEPLOYMENT.local.md` (**which is gitignored**) and
+fill in the real values for your deployment. This committed template contains
+placeholders only; the filled-in copy must never be committed or pushed — the
+repo is public (docs/SPEC.md §2, docs/ARCHITECTURE.md ADR-008).
+
+## Public access
+
+- Public URL: `https://dnd.example.com` (replace with the real hostname)
+- Reverse proxy: public VPS, wildcard certificate `*.example.com`, WireGuard
+  tunnel into the homelab; HTTPS terminates at the proxy.
+- Vhost: start from `deploy/vhost.conf.example` (placeholder domains); the
+  real vhost with the actual hostname stays on the proxy host only.
+
+## LAN endpoints (never public)
+
+- dnd-companion: `<lan-host>:8088`
+- 5e.tools 2014: `<lan-host>:8090`
+- 5e.tools 2024: `<lan-host>:8091`
+- SilverBullet: `<lan-host>:8092`
+- silverbullet-mcp: `<lan-host>:8093`
+- Ollama: `http://<ollama-lan-address>:11434` — must never be exposed beyond
+  the LAN; the browser never talks to it directly.
+
+## AI
+
+- Ollama model with `tools` capability: `<model-name>` (configurable; the app
+  probes at startup and degrades to a no-tools prompt otherwise).
+
+## Secrets (or keep them in `.env` only — never both)
+
+- SilverBullet auth token: `<sb-token>`
+- silverbullet-mcp token: `<mcp-token>`
+
+## Host paths
+
+- dnd-companion data (SQLite + exports): `<path-on-host>`
+- SilverBullet space: `<path-on-host>`
+- 5e.tools clones (volumes managed by `deploy/update.sh`): `<path-on-host>`

@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dnd-companion-ai",
+    "crates/dnd-companion-app",
+    "crates/dnd-companion-core",
+    "crates/dnd-companion-http",
+    "crates/dnd-companion-index",
+    "crates/dnd-companion-notes",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/sevi-kun/dnd-companion"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# Spec §5.1: no unwrap/expect outside tests. CI escalates warnings to errors;
+# clippy.toml permits both inside tests.
+unwrap_used = "warn"
+expect_used = "warn"
