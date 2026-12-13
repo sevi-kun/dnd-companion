@@ -147,10 +147,11 @@ connects to the configured address and never exposes it to the browser).
    space-prefix support). Create a dashboard API token for the app's
    server-side access and put it in `.env` as
    `DND_SILVERBULLET_AUTH_TOKEN`.
-8. **Create your account:** `podman run --rm -it --env-file .env -v \
-   $PWD/data:/var/lib/dnd-companion dnd-companion:latest create-owner <name>`
-   (password on stdin, twice). Invite friends with `create-user <name>`
-   (defaults to role `friend`). No registration route exists anywhere.
+8. **Create your account:** `podman run --rm -it --userns=keep-id \
+   --env-file .env -v $PWD/data:/var/lib/dnd-companion dnd-companion:latest \
+   create-owner <name>` (password on stdin, twice). Invite friends with
+   `create-user <name>` (defaults to role `friend`). No registration route
+   exists anywhere.
 9. Add the vhost: copy `deploy/vhost.conf.example` to your proxy host,
    fill in the real hostname and tunnel address, reload the proxy.
 

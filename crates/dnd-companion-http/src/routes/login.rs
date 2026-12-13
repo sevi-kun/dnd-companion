@@ -149,7 +149,16 @@ pub async fn login_submit(
     // 5. Success: session row + cookie.
     let (token, _csrf) = match auth::create_session(state.pool(), user.id).await {
         Ok(v) => v,
-        Err(err) => {
+        Err(auth::CreateSessionError::SessionCap) => {
+            return login_page(
+                state.settings().cookie_secure,
+                Some(
+                    "Too many active sessions — sign out on other devices or wait for them to expire.",
+                ),
+                StatusCode::TOO_MANY_REQUESTS,
+            );
+        }
+        Err(auth::CreateSessionError::Other(err)) => {
             tracing::error!(%err, "session creation failed");
             return login_page(
                 state.settings().cookie_secure,

@@ -189,20 +189,52 @@ pub fn dummy_hash_for_timing() -> &'static str {
 
 // --- Sessions ----------------------------------------------------------------
 
+/// Maximum concurrent sessions per user: repeated logins cannot mint an
+/// unbounded number of rows (cheap DoS guard; expiring sessions are
+/// removed at startup and by this check).
+const MAX_SESSIONS_PER_USER: i64 = 20;
+
+/// Why [`create_session`] refused.
+#[derive(Debug)]
+pub enum CreateSessionError {
+    /// The user already holds the session cap.
+    SessionCap,
+    /// Anything else (DB/CSPRNG failure) — the caller shows a generic 500.
+    Other(anyhow::Error),
+}
+
 /// Creates a session row; returns `(token, csrf_token)` — the token is only
 /// ever returned in the clear here, to go straight into the Set-Cookie.
-pub async fn create_session(pool: &sqlx::SqlitePool, user_id: i64) -> Result<(String, String)> {
-    let token = crate::tokens::random_hex(crate::tokens::TOKEN_BYTES)?;
-    let csrf = crate::tokens::random_hex(crate::tokens::TOKEN_BYTES)?;
+/// Fails when the user already holds the session cap (sign out or wait for
+/// expiry first).
+pub async fn create_session(
+    pool: &sqlx::SqlitePool,
+    user_id: i64,
+) -> std::result::Result<(String, String), CreateSessionError> {
+    let now = now_rfc3339().map_err(CreateSessionError::Other)?;
+    let (count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM sessions WHERE user_id = ? AND expires_at > ?")
+            .bind(user_id)
+            .bind(&now)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| CreateSessionError::Other(e.into()))?;
+    if count >= MAX_SESSIONS_PER_USER {
+        return Err(CreateSessionError::SessionCap);
+    }
+    let token =
+        crate::tokens::random_hex(crate::tokens::TOKEN_BYTES).map_err(CreateSessionError::Other)?;
+    let csrf =
+        crate::tokens::random_hex(crate::tokens::TOKEN_BYTES).map_err(CreateSessionError::Other)?;
     let token_hash = crate::tokens::sha256_hex(token.as_bytes());
-    let now = now_rfc3339()?;
-    let expiry = session_expiry_rfc3339()?;
+    let expiry = session_expiry_rfc3339().map_err(CreateSessionError::Other)?;
     sqlx::query!(
         "INSERT INTO sessions (user_id, token_hash, csrf_token, created_at, expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
         user_id, token_hash, csrf, now, expiry, now
     )
     .execute(pool)
-    .await?;
+    .await
+    .map_err(|e| CreateSessionError::Other(e.into()))?;
     Ok((token, csrf))
 }
 

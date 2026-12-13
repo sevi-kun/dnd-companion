@@ -1,14 +1,15 @@
 // dnd-companion service worker — M1 skeleton (ADR-005 foundation).
-// Precaches the app shell with a versioned cache; grows in M2/M5 (offline
-// sheet snapshot + edit queue). Never caches the proxied docs/notes panels:
-// those belong to their own services (and SilverBullet ships its own worker
-// scoped to /notes/).
+// Caches the versioned static assets only. HTML documents are deliberately
+// NOT cached in M1: the dashboard embeds the session's CSRF token, and the
+// service-worker cache is shared per origin — caching session-bound pages
+// would leak them across users on a shared device. The M5 offline pass
+// designs session-aware shell caching (spec §7.1 acceptance) on top of this
+// foundation. The proxied docs/notes panels are never intercepted (they are
+// neighbors' traffic; SilverBullet ships its own worker scoped to /notes/).
 "use strict";
 
-const CACHE = "dnd-shell-v1";
+const CACHE = "dnd-static-v1";
 const PRECACHE = [
-    "/",
-    "/login",
     "/static/style.css",
     "/static/app.js",
     "/static/htmx.min.js",
@@ -40,18 +41,16 @@ self.addEventListener("fetch", (event) => {
     if (request.method !== "GET") return;
     const url = new URL(request.url);
     if (url.origin !== self.location.origin) return;
-    // Never intercept the proxied neighbors or the app's own data routes.
+    // Never intercept the proxied neighbors, the health endpoint, or
+    // session-bound documents (see the header comment).
     if (url.pathname.startsWith("/docs/") || url.pathname.startsWith("/notes/")) return;
-    if (url.pathname.startsWith("/healthz")) return;
+    if (url.pathname.startsWith("/healthz") || url.pathname === "/" || url.pathname === "/login") return;
 
     if (url.pathname.startsWith("/static/")) {
         // Static assets: cache-first, refresh in the background.
         event.respondWith(cacheFirst(request));
-    } else {
-        // Documents (/, /login): network-first with offline fallback so
-        // sign-in state changes are always fresh.
-        event.respondWith(networkFirst(request));
     }
+    // Everything else: plain network (the SW does not stand in the way).
 });
 
 async function cacheFirst(request) {
@@ -70,20 +69,4 @@ async function cacheFirst(request) {
         cache.put(request, response.clone());
     }
     return response;
-}
-
-async function networkFirst(request) {
-    const cache = await caches.open(CACHE);
-    try {
-        const response = await fetch(request);
-        if (response && response.ok) cache.put(request, response.clone());
-        return response;
-    } catch (_error) {
-        const cached = await cache.match(request);
-        if (cached) return cached;
-        return new Response(
-            "Offline and this page is not cached yet — reconnect and reload.",
-            { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } }
-        );
-    }
 }

@@ -30,6 +30,11 @@ USER dnd:dnd
 WORKDIR /var/lib/dnd-companion
 EXPOSE 8088
 
+# ENTRYPOINT + CMD so `podman run dnd-companion` serves by default while
+# CLI subcommands still work: `podman run ... create-owner NAME` etc.
+ENTRYPOINT ["dnd-companion"]
+CMD ["serve"]
+
 # Quadlet/compose override this with their own health settings; kept here so
 # plain `podman run` images stay observable too.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

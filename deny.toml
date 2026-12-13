@@ -9,6 +9,14 @@ version = 2
 # A yanked dependency must fail the build, not pass silently.
 yanked = "deny"
 
+# RUSTSEC-2026-0374 (basic-toml unmaintained): "unmaintained" notice only,
+# not a vulnerability; basic-toml reaches us transitively via askama_derive
+# (askama 0.16). Revisit on the next askama upgrade — remove this ignore
+# when its tree drops basic-toml. Recorded in docs/SESSIONS/M1.md.
+ignore = [
+    { id = "RUSTSEC-2026-0374", reason = "unmaintained notice, transitive via askama_derive; no fix exists until askama updates" },
+]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

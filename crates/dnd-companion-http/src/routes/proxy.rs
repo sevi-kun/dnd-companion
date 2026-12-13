@@ -51,7 +51,21 @@ const PREFIXES: &[&str] = &["/docs/2014", "/docs/2024", "/notes"];
 /// The maximum length of a proxied path suffix.
 const MAX_SUFFIX: usize = 4096;
 
+/// The maximum length of the full path+query forwarded upstream (a longer
+/// request line is rejected before anything is forwarded; CWE-400).
+const MAX_PATH_AND_QUERY: usize = 8192;
+
 pub async fn proxy(State(state): State<AppState>, req: Request) -> Response {
+    // Oversized request lines are rejected before any upstream call
+    // (CWE-400).
+    let path_len = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str().len())
+        .unwrap_or(0);
+    if path_len > MAX_PATH_AND_QUERY {
+        return StatusCode::URI_TOO_LONG.into_response();
+    }
     // Split and validate first: bad requests are rejected here (400) before
     // anything reaches an upstream; upstream failures become 502 below.
     let split = match split_proxy_path(req.uri()) {

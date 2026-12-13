@@ -33,7 +33,11 @@ EnvironmentFile=/opt/dnd-companion/.env
 Volume=/opt/dnd-companion/data:/var/lib/dnd-companion:Z
 
 # Container hygiene (spec §8): non-root user comes from the image; rootfs
-# read-only; no --privileged anywhere.
+# read-only; no --privileged anywhere. keep-id aligns the image's dnd user
+# (uid 1000) with the rootless owner's uid so the data bind mount is
+# writable (ARCHITECTURE §5: --userns=keep-id where bind-mount permissions
+# require it).
+UserNS=keep-id
 ReadOnly=yes
 Tmpfs=/tmp:size=64M
 

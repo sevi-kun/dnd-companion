@@ -10,7 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-dnd-companion-http = { path = "../dnd-companion-http" }
+dnd-companion-http = { path = "../dnd-companion-http", version = "0.1.0" }
 
 anyhow.workspace = true
 axum.workspace = true
