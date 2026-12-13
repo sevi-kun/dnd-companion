@@ -55,4 +55,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      # gitleaks-action requires GITHUB_TOKEN to scan pull_request events
+      # (breaking update of the action; see its README announcement).
       - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
