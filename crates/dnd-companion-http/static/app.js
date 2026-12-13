@@ -55,7 +55,7 @@
 
     function applyPanelState() {
         setPanel("docs", state.docs.open);
-        setPanel("notes", state.docs.open ? state.notes.open : state.notes.open);
+        setPanel("notes", state.notes.open);
         setPanel("chat", state.chat.open);
         setEdition(currentEdition(), false);
         if (state.docs.width) applyWidth("docs-panel", state.docs.width);
@@ -386,17 +386,19 @@
             const info = paneInfo();
             const detail = event.detail;
             const elt = detail.elt;
-            if (!info || !elt || !elt.form) return;
-            if (elt.form.getAttribute("hx-post") !== null || elt.getAttribute("hx-post") !== null) {
-                const path = new URL(detail.requestConfig.path, location.origin).pathname;
-                if (!path.startsWith("/characters/")) return;
-                if (navigator.onLine) return;
-                const parsed = patchFromForm(elt.form || elt);
-                if (!parsed) return;
-                event.preventDefault();
-                queuePatch(info.characterId, info.revision, parsed.patch);
-                setOfflineBadge();
-            }
+            if (!info || !elt) return;
+            // The mutating element may be the <form> itself (edit/override
+            // forms carry hx-post on the form) or a control inside one.
+            const form = elt.tagName === "FORM" ? elt : elt.form;
+            if (!form || form.getAttribute("hx-post") === null) return;
+            const path = new URL(detail.requestConfig.path, location.origin).pathname;
+            if (!path.startsWith("/characters/")) return;
+            if (navigator.onLine) return;
+            const parsed = patchFromForm(form);
+            if (!parsed) return;
+            event.preventDefault();
+            queuePatch(info.characterId, info.revision, parsed.patch);
+            setOfflineBadge();
         });
 
         // Sheet changed (activation) or updated (edit/override/sync): refresh
