@@ -1,0 +1,53 @@
+# Quadlet: dnd-companion application container.
+#
+# Install to ~/.config/containers/systemd/ and adjust the paths in
+# EnvironmentFile= and Volume= to your host layout (they point at your
+# gitignored .env and data bind mount — real values never enter the repo,
+# ADR-008). Placeholder paths below follow the layout in the README.
+#
+# The image is built from the git checkout by `just image` or update.sh.
+
+[Unit]
+Description=dnd-companion web app
+Wants=network-online.target
+After=network-online.target
+# Polite ordering only: the app starts and serves even when a neighbor is
+# down (panels degrade; spec §7.3 independence).
+Wants=5etools-2014.service 5etools-2024.service silverbullet.service silverbullet-mcp.service
+After=5etools-2014.service 5etools-2024.service silverbullet.service silverbullet-mcp.service
+
+[Container]
+Image=dnd-companion:latest
+ContainerName=dnd-companion
+Network=dnd.network
+
+# In-container bind (DND_HTTP_ADDR) and published LAN port are both 8088
+# by default; override in your .env (DND_PORT_APP for the published side).
+PublishPort=8088:8088
+
+# Your gitignored .env (copy of deploy/.env.example).
+EnvironmentFile=/opt/dnd-companion/.env
+
+# SQLite + exported sheets live on a bind mount so user data survives
+# container replacement (spec §5.4).
+Volume=/opt/dnd-companion/data:/var/lib/dnd-companion:Z
+
+# Container hygiene (spec §8): non-root user comes from the image; rootfs
+# read-only; no --privileged anywhere.
+ReadOnly=yes
+Tmpfs=/tmp:size=64M
+
+# Health: the binary probes GET /healthz on its own port (no curl in the
+# runtime image).
+HealthCmd=dnd-companion healthcheck
+HealthInterval=30s
+HealthTimeout=5s
+HealthStartPeriod=10s
+HealthRetries=3
+
+[Service]
+# Restart after crashes; quadlet maps this to the generated service.
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

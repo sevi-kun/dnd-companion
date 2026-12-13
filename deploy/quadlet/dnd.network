@@ -1,0 +1,12 @@
+# Quadlet: the shared rootless Podman network for the dnd-companion stack
+# (spec §5.4). Install to ~/.config/containers/systemd/ (or
+# /etc/containers/systemd/), then `systemctl daemon-reload`.
+#
+# All units below attach to this network, so the app reaches the neighbors
+# by container name (silverbullet, silverbullet-mcp, 5etools-*-static).
+# Ollama is NOT in this network: it is reached at the configured LAN
+# address (spec §2, ARCHITECTURE §5).
+
+[Network]
+# Rootless bridge; default settings. Published ports stay LAN-only; the
+# public path is the reverse proxy alone.

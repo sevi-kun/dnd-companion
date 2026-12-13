@@ -1,0 +1,101 @@
+# podman-compose alternative to the quadlet units (spec §5.4; either works).
+#
+#   cp deploy/.env.example .env   # fill in real values; never commit it
+#   podman-compose -f deploy/compose.yaml up -d
+#
+# Placeholder host paths follow the README layout; ports default per the
+# documented conventions and can be overridden from .env.
+
+version: "3.8"
+
+networks:
+  dnd:
+
+services:
+  5etools-2014-static:
+    image: docker.io/library/nginx:1.28-alpine
+    container_name: 5etools-2014-static
+    networks: [dnd]
+    ports:
+      - "${DND_PORT_DOCS_2014:-8090}:80"
+    volumes:
+      - /opt/dnd-companion/5etools-2014:/usr/share/nginx/html:ro,Z
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: on-failure
+
+  5etools-2024-static:
+    image: docker.io/library/nginx:1.28-alpine
+    container_name: 5etools-2024-static
+    networks: [dnd]
+    ports:
+      - "${DND_PORT_DOCS_2024:-8091}:80"
+    volumes:
+      - /opt/dnd-companion/5etools-2024:/usr/share/nginx/html:ro,Z
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: on-failure
+
+  silverbullet:
+    image: docker.io/zefhemel/silverbullet:3.0.1
+    container_name: silverbullet
+    networks: [dnd]
+    ports:
+      - "${DND_PORT_SILVERBULLET:-8092}:3000"
+    volumes:
+      - /opt/dnd-companion/silverbullet-space:/space:Z
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/.instance || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: on-failure
+
+  silverbullet-mcp:
+    image: ghcr.io/ahmad-a0/silverbullet-mcp:v1.3.0
+    container_name: silverbullet-mcp
+    networks: [dnd]
+    ports:
+      - "${DND_PORT_SILVERBULLET_MCP:-8093}:4000"
+    env_file: .env
+    environment:
+      SB_API_BASE_URL: http://silverbullet:3000/notes
+      PORT: "4000"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:4000/').catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      silverbullet:
+        condition: service_healthy
+    restart: on-failure
+
+  dnd-companion:
+    image: dnd-companion:latest
+    container_name: dnd-companion
+    networks: [dnd]
+    ports:
+      - "${DND_PORT_APP:-8088}:8088"
+    env_file: .env
+    volumes:
+      - /opt/dnd-companion/data:/var/lib/dnd-companion:Z
+    healthcheck:
+      test: ["CMD", "dnd-companion", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      5etools-2014-static:
+        condition: service_healthy
+      5etools-2024-static:
+        condition: service_healthy
+      silverbullet:
+        condition: service_healthy
+    restart: on-failure
