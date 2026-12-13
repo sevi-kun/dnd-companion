@@ -392,6 +392,124 @@ async fn proxy_forwards_to_upstream_and_strips_session_cookie() {
 }
 
 #[tokio::test]
+async fn proxy_mutating_request_without_csrf_header_is_forwarded() {
+    // Finding #17: the embedded apps (e.g. SilverBullet's save API) send
+    // their own mutating requests and cannot know the per-session CSRF
+    // token. With a valid session and NO X-CSRF-Token, a PUT through the
+    // notes proxy must be forwarded (SameSite=Lax + cookie stripping are
+    // the CSRF defense for the neighbor prefixes); unauthenticated it
+    // must still be rejected.
+    let (upstream_rx, upstream_addr) = spawn_upstream_put().await;
+    let mut settings = base_settings();
+    // Deployment contract: the notes URL carries the SilverBullet space
+    // prefix path (deploy/.env.example).
+    settings.notes_url = Url::parse(&format!("http://{upstream_addr}/notes")).unwrap();
+    let app = test_app_with(settings).await;
+    create_owner(&app, "meridia").await;
+    let session_cookie = login(&app, "meridia", STRONG_PASSWORD).await;
+
+    // PUT with a session but NO CSRF header → forwarded to the upstream.
+    let mut request = Request::builder()
+        .method("PUT")
+        .uri("/notes/journal/session.md")
+        .header("content-type", "text/markdown")
+        .header("cookie", &session_cookie)
+        .body(Body::from("# Session\nhello"))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 44444))));
+    let response = app.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "mutating proxied request with a session must be forwarded"
+    );
+    let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"saved");
+    let upstream = upstream_rx.await.unwrap();
+    assert!(
+        upstream.starts_with("PUT /notes/journal/session.md "),
+        "upstream saw: {upstream}"
+    );
+    assert!(upstream.contains("# Session"), "body forwarded");
+    assert!(
+        !upstream.to_ascii_lowercase().contains("x-csrf-token"),
+        "CSRF header must not leak to the neighbor"
+    );
+
+    // The same PUT unauthenticated is still blocked by the auth gate.
+    let mut request = Request::builder()
+        .method("PUT")
+        .uri("/notes/journal/session.md")
+        .header("content-type", "text/markdown")
+        .body(Body::from("# Session\nhello"))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 44444))));
+    let response = app.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "non-HTML mutating methods get 401 without a session"
+    );
+}
+
+/// Spawns a canned upstream that accepts one PUT request, records what it
+/// saw, and replies "saved".
+async fn spawn_upstream_put() -> (tokio::sync::oneshot::Receiver<String>, SocketAddr) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // Read until the short body is complete: parse Content-Length from
+        // the head and stop once that many body bytes arrived.
+        let mut buf = vec![0u8; 16384];
+        let mut total = 0;
+        let mut head_end = usize::MAX;
+        let mut content_length = 0usize;
+        loop {
+            let n = socket.read(&mut buf[total..]).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            total += n;
+            let text = String::from_utf8_lossy(&buf[..total]);
+            if head_end == usize::MAX {
+                if let Some(pos) = text.find("\r\n\r\n") {
+                    head_end = pos + 4;
+                    let head = &text[..pos];
+                    for line in head.split("\r\n") {
+                        if let Some(rest) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            content_length = rest.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+            if head_end != usize::MAX && total - head_end >= content_length {
+                break;
+            }
+        }
+        let request = String::from_utf8_lossy(&buf[..total]).into_owned();
+        let response =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nsaved"
+                .to_string();
+        let _ = socket.write_all(response.as_bytes()).await;
+        let _ = tx.send(request);
+    });
+    (rx, addr)
+}
+
+#[tokio::test]
 async fn dummy_hash_is_parseable_phc_string() {
     // Timing equalization only works if the dummy hash actually runs the
     // argon2 verifier; assert it parses.

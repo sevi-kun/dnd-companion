@@ -6,7 +6,11 @@
 //!   carries its own double-submit CSRF check);
 //! - every mutating request (`POST`/`PUT`/`PATCH`/`DELETE`) on an
 //!   authenticated route must carry the per-session CSRF token in the
-//!   `X-CSRF-Token` header — enforced here, in one place.
+//!   `X-CSRF-Token` header — enforced here, in one place — **except** the
+//!   neighbor proxy prefixes `/docs/*` and `/notes/*`: the embedded apps
+//!   send their own requests and cannot know our per-session token; their
+//!   CSRF defense is the `SameSite=Lax` session cookie plus the proxy's
+//!   cookie stripping (see `require_auth`).
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -120,7 +124,21 @@ pub async fn require_auth(State(state): State<AppState>, req: Request, next: Nex
 
     // CSRF on every mutating request (spec §8, CWE-352). Login POST is public
     // and validates its own double-submit token in the handler.
-    if is_mutating(&method) && !csrf_valid(req.headers(), &user.csrf_token) {
+    //
+    // The neighbor proxy prefixes (`/docs/`, `/notes/`) are exempt from the
+    // *header* requirement — not from the session requirement: the embedded
+    // apps (e.g. SilverBullet's `PUT /notes/<page>.md` save API) send their
+    // own requests and cannot know our per-session token. CSRF is still
+    // covered for them by the `SameSite=Lax` session cookie (cross-site
+    // requests carry no session and fail auth) and by the proxy stripping
+    // the app's cookies before forwarding, so a forged request either
+    // arrives unauthenticated or is a same-site request from an already
+    // authenticated, invited browser (finding #17).
+    if is_mutating(&method)
+        && !path.starts_with("/docs/")
+        && !path.starts_with("/notes/")
+        && !csrf_valid(req.headers(), &user.csrf_token)
+    {
         tracing::warn!(path = %path, "CSRF token missing or invalid");
         return StatusCode::FORBIDDEN.into_response();
     }
