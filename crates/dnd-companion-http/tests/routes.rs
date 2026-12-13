@@ -283,6 +283,59 @@ async fn full_login_flow_and_session() {
 }
 
 #[tokio::test]
+async fn direct_connect_cannot_rotate_ip_lockout_with_forged_xff() {
+    // Finding #21: with trusted_proxy=true, a direct-connect client forging
+    // a different X-Forwarded-For per attempt must still fill the socket
+    // peer's per-IP bucket — the per-IP lockout engages even though every
+    // XFF-derived key saw only one failure.
+    let app = test_app().await;
+    create_owner(&app, "victim").await;
+
+    for i in 1..=5 {
+        let (_, headers, body) = send(&app, "GET", "/login", &[]).await;
+        let (cookie, token) = login_form_values(&headers, &body);
+        let forged_xff = format!("10.0.{i}.1");
+        let form = format!("csrf_token={token}&username=victim&password=wrong-password-123");
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/login")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("cookie", cookie)
+            .header("x-forwarded-for", forged_xff)
+            .body(Body::from(form))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 44444))));
+        let response = app.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "attempt {i}");
+    }
+
+    // 6th attempt, yet another fresh forged XFF, correct password: the
+    // socket-IP bucket (127.0.0.1) is locked → 429.
+    let (_, headers, body) = send(&app, "GET", "/login", &[]).await;
+    let (cookie, token) = login_form_values(&headers, &body);
+    let form = format!("csrf_token={token}&username=victim&password={STRONG_PASSWORD}");
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/login")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("cookie", cookie)
+        .header("x-forwarded-for", "10.0.99.1")
+        .body(Body::from(form))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 44444))));
+    let response = app.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "forged XFF must not unlock the socket bucket"
+    );
+}
+
+#[tokio::test]
 async fn disabled_user_cannot_log_in_and_gets_no_session() {
     // Findings #20/#22: the disabled-user branch must run the Argon2
     // verify before deciding (no timing oracle) and must refuse login

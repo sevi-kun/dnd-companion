@@ -98,14 +98,33 @@ pub async fn login_submit(
         );
     }
 
-    // 3. Rate limit (per IP and per username) with lockout.
-    let ip = client_ip(&headers, state.settings().trusted_proxy, socket.ip());
+    // 3. Rate limit with lockout, keyed on the username, the trusted-proxy
+    //    client IP (XFF-derived), AND the socket peer address. The socket
+    //    key closes the XFF-rotation gap (finding #21): a direct-connect
+    //    attacker cannot rotate the per-IP bucket by forging
+    //    X-Forwarded-For, because the TCP peer address is recorded
+    //    regardless of any header. Residual risk (documented in
+    //    deploy/.env.example): when traffic arrives through the reverse
+    //    proxy, the proxy's own address is the socket peer, so proxied
+    //    failures also accumulate there — ≥5 failed logins through the
+    //    proxy within the window lock proxied logins briefly. The
+    //    per-username buckets remain the primary protection.
     let user_key = RateKey::User(username.clone());
-    let ip_key = RateKey::Ip(ip);
-    let locked = state
-        .rate_limiter()
-        .locked_for(&user_key)
-        .or_else(|| state.rate_limiter().locked_for(&ip_key));
+    let xff_key = RateKey::Ip(client_ip(
+        &headers,
+        state.settings().trusted_proxy,
+        socket.ip(),
+    ));
+    let socket_key = RateKey::Ip(socket.ip());
+    let mut keys: Vec<RateKey> = vec![user_key.clone()];
+    if !keys.contains(&socket_key) {
+        keys.push(socket_key.clone());
+    }
+    if !keys.contains(&xff_key) {
+        keys.push(xff_key.clone());
+    }
+    let limiter = state.rate_limiter();
+    let locked = keys.iter().find_map(|key| limiter.locked_for(key));
     if let Some(remaining) = locked {
         let retry = remaining.as_secs().max(1);
         return Response::builder()
@@ -121,8 +140,9 @@ pub async fn login_submit(
     // 4. Verify credentials (single constant failure message; no user
     //    enumeration via message or timing — see DUMMY_HASH).
     let fail_login = |state: &AppState| {
-        state.rate_limiter().record_failure(ip_key.clone());
-        state.rate_limiter().record_failure(user_key.clone());
+        for key in &keys {
+            state.rate_limiter().record_failure(key.clone());
+        }
         login_page(
             state.settings().cookie_secure,
             Some(INVALID_CREDENTIALS),
@@ -171,8 +191,9 @@ pub async fn login_submit(
             );
         }
     };
-    state.rate_limiter().record_success(&ip_key);
-    state.rate_limiter().record_success(&user_key);
+    for key in &keys {
+        state.rate_limiter().record_success(key);
+    }
 
     let set_cookie =
         cookies::session_cookie(SESSION_COOKIE, &token, state.settings().cookie_secure);
