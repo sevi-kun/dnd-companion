@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>Sign in — dnd-companion</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login-page">
+    <main class="login-card">
+        <h1>dnd-companion</h1>
+        <p class="login-sub">Private instance — invited players only.</p>
+        {% if let Some(error) = error %}
+        <p class="form-error" role="alert">{{ error }}</p>
+        {% endif %}
+        <form class="login-form" method="post" action="/login">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label for="username">Username</label>
+            <input id="username" name="username" autocomplete="username"
+                   required autofocus maxlength="64"
+                   pattern="[A-Za-z0-9._\-]+"
+                   title="Lowercase letters, digits, '.', '_', '-'">
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password"
+                   autocomplete="current-password" required minlength="10" maxlength="1024">
+            <button type="submit">Sign in</button>
+        </form>
+        <noscript><p class="login-sub">JavaScript is optional on this page.</p></noscript>
+    </main>
+</body>
+</html>

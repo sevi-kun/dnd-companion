@@ -1,0 +1,58 @@
+# Reverse-proxy vhost TEMPLATE for dnd-companion (spec §5.4, ADR-008).
+#
+# This file is committed with placeholder domains only. The real vhost with
+# the actual hostname stays on the proxy host and never enters the repo;
+# real values live in the gitignored docs/DEPLOYMENT.local.md.
+#
+# Shape: an existing public VPS terminates TLS for *.example.com (wildcard
+# certificate) and reaches the homelab over an existing tunnel. This vhost
+# adds one server block routing dnd.example.com to the app through that
+# tunnel. Adjust `proxy_pass` to your tunnel-side address.
+#
+# Syntax below is nginx; translate freely to your proxy software.
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+
+    server_name dnd.example.com;          # ← real hostname on the proxy host
+
+    # Wildcard certificate for *.example.com (real paths on the proxy host).
+    ssl_certificate     /etc/letsencrypt/live/example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;
+
+    # TLS terminates here; the app is reached over the tunnel in plain HTTP.
+    location / {
+        proxy_pass http://TUNNEL_HOMELAB_SIDE_ADDRESS:8088;   # ← real tunnel address
+
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        # The app trusts X-Forwarded-* only when DND_TRUSTED_PROXY=true
+        # (deploy/.env.example); it takes the LAST X-Forwarded-For entry as
+        # the client, i.e. the one this proxy appends.
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+
+        # Streaming (HTMX/SSE from later milestones) must not be buffered.
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+
+    # HSTS belongs at the TLS terminator.
+    add_header Strict-Transport-Security "max-age=63072000" always;
+
+    # Large request bodies are rejected by the app itself (32 MiB cap);
+    # keep the proxy out of the way.
+    client_max_body_size 0;
+}
+
+# HTTP → HTTPS redirect.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name dnd.example.com;
+    return 301 https://$host$request_uri;
+}
