@@ -273,6 +273,44 @@
             sync();
         });
 
+        // Manual "add by ref" input — manual entry stays first-class; the
+        // server re-resolves the ref against the index like every other.
+        // (Wired here, not inline in the template: the CSP is
+        // script-src 'self' — inline scripts would not run.)
+        const manual = $("encounter-manual-ref");
+        if (manual) {
+            const add = () => {
+                const raw = (manual.value || "").trim();
+                if (!raw) return;
+                const parts = raw.split("|");
+                if (parts.length !== 2 || !parts[0].trim() || !parts[1].trim()) {
+                    manual.setCustomValidity("a ref is name|source");
+                    manual.reportValidity();
+                    return;
+                }
+                manual.setCustomValidity("");
+                manual.value = "";
+                document.dispatchEvent(
+                    new CustomEvent("dnd-picker:add", {
+                        detail: {
+                            ref: raw,
+                            name: parts[0].trim(),
+                            source: parts[1].trim(),
+                            entityType: "manual",
+                        },
+                        bubbles: true,
+                    })
+                );
+            };
+            manual.addEventListener("keydown", (e) => {
+                if (e.key === "Enter") {
+                    e.preventDefault();
+                    add();
+                }
+            });
+            manual.addEventListener("change", add);
+        }
+
         sync();
     }
 

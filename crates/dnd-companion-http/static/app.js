@@ -705,9 +705,9 @@
             }
             saveState();
         }
-        for (const button of document.querySelectorAll(".panel-resize")) {
-            button.addEventListener("click", () => resizePanelButton(button));
-        }
+        // Delegated ONLY: a static scan would double-bind the docs/notes
+        // buttons (self-review iteration 1) — one listener covers the
+        // static controls and the chat panel's dynamically loaded ones.
         document.addEventListener("click", (event) => {
             const target = event.target instanceof Element ? event.target : null;
             const resize = target && target.closest(".panel-resize");
