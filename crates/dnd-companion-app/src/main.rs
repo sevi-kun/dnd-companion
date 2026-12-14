@@ -4,7 +4,7 @@
 //!
 //! Usage:
 //!   dnd-companion [serve]          start the HTTP server (default)
-//!   dnd-companion create-owner NAME   create the first owner (password on stdin)
+//!   dnd-companion create-owner NAME   create the first owner on a fresh database (password on stdin)
 //!   dnd-companion create-user NAME [--role friend|owner]
 //!   dnd-companion reindex          rebuild the rules index from the source providers
 //!   dnd-companion healthcheck      GET /healthz on the bound port (exit 0/1)
@@ -36,8 +36,8 @@ fn main() -> Result<()> {
         .build()?;
     match args.first().map(String::as_str) {
         None | Some("serve") => runtime.block_on(serve()),
-        Some("create-owner") => runtime.block_on(create_account(&args[1..], "owner")),
-        Some("create-user") => runtime.block_on(create_account(&args[1..], "")),
+        Some("create-owner") => runtime.block_on(create_account(&args[1..], "owner", true)),
+        Some("create-user") => runtime.block_on(create_account(&args[1..], "", false)),
         Some("reindex") => runtime.block_on(reindex(&args[1..])),
         Some("embed") => runtime.block_on(embed(&args[1..])),
         Some("healthcheck") => runtime.block_on(healthcheck()),
@@ -55,8 +55,10 @@ fn main() -> Result<()> {
 fn print_usage() {
     println!("dnd-companion {}", env!("CARGO_PKG_VERSION"));
     println!("  serve                 start the HTTP server (default)");
-    println!("  create-owner NAME     create the first owner (password on stdin)");
-    println!("  create-user NAME [--role friend|owner]  invite a user");
+    println!(
+        "  create-owner NAME     create the first owner on a fresh database (password on stdin)"
+    );
+    println!("  create-user NAME [--role friend|owner]  invite a user (or add another owner)");
     println!("  reindex [--force]     rebuild the rules index (run after updating 5e.tools;");
     println!("                        --force rebuilds even when the content fingerprint matches)");
     println!(
@@ -287,7 +289,17 @@ async fn shutdown_signal() {
 
 /// Shared by `create-owner` / `create-user`: reads the password from stdin
 /// (no echo prompts, no arguments — keeps secrets out of shell history).
-async fn create_account(args: &[String], default_role: &str) -> Result<()> {
+///
+/// `enforce_single_owner` distinguishes the two subcommands (finding #82):
+/// only `create-owner` — the fresh-database bootstrap — refuses when any
+/// account exists; `create-user --role owner` is the documented way to
+/// add further owners and must succeed on a non-empty database (the
+/// pre-fix guard made it fail with a message pointing at itself).
+async fn create_account(
+    args: &[String],
+    default_role: &str,
+    enforce_single_owner: bool,
+) -> Result<()> {
     init_tracing();
     let Some(username) = args.first() else {
         bail!("usage: create-user NAME [--role friend|owner]");
@@ -318,14 +330,31 @@ async fn create_account(args: &[String], default_role: &str) -> Result<()> {
     let pool = db::connect(&cfg.database_url).await?;
     db::migrate(&pool).await?;
 
-    if role == "owner" && auth::user_count(&pool).await? > 0 {
-        // The first owner comes from `create-owner` on a fresh database;
-        // additional owners are a deliberate `create-user --role owner`.
-        bail!("an account already exists; use create-user NAME --role owner");
-    }
-    auth::create_user(&pool, username, &password, role).await?;
-    tracing::info!(username = username.to_lowercase(), role, "account created");
+    insert_account(&pool, username, &password, role, enforce_single_owner).await?;
     println!("Account '{username}' created with role '{role}'.");
+    Ok(())
+}
+
+/// The DB half of account creation, unit-testable: the single-owner guard
+/// (bootstrap only) plus the insert. The role is validated by
+/// `auth::create_user` (owner|friend only).
+async fn insert_account(
+    pool: &sqlx::SqlitePool,
+    username: &str,
+    password: &str,
+    role: &str,
+    enforce_single_owner: bool,
+) -> Result<()> {
+    if enforce_single_owner && role == "owner" && auth::user_count(pool).await? > 0 {
+        // `create-owner` is the FIRST-owner bootstrap: on a fresh database.
+        // Additional owners are a deliberate `create-user NAME --role
+        // owner` — that path no longer carries this guard (#82).
+        bail!(
+            "an owner account already exists; the first owner comes from create-owner on a fresh database"
+        );
+    }
+    auth::create_user(pool, username, password, role).await?;
+    tracing::info!(username = username.to_lowercase(), role, "account created");
     Ok(())
 }
 
@@ -457,4 +486,71 @@ fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+    use std::str::FromStr;
+
+    /// Finding #82's pin: `create-owner` keeps its fresh-database
+    /// bootstrap requirement, `create-user --role owner` succeeds on a
+    /// non-empty database (the documented way to add owners — the
+    /// pre-fix guard made it fail with a message pointing at itself),
+    /// and plain `create-user` (friend) is unchanged.
+    #[tokio::test]
+    async fn owner_creation_paths_follow_the_documented_intent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("t.db");
+        let options = sqlx::sqlite::SqliteConnectOptions::from_str(&format!(
+            "sqlite://{}?mode=rwc",
+            db_path.display()
+        ))
+        .expect("db url")
+        .create_if_missing(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .foreign_keys(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("pool");
+        db::migrate(&pool).await.expect("migrations");
+
+        // Fresh database: create-owner (bootstrap) succeeds.
+        insert_account(&pool, "bootstrap", "correct-horse-battery-1", "owner", true)
+            .await
+            .expect("create-owner on a fresh database");
+
+        // Non-empty database: create-owner refuses (the bootstrap is
+        // over — the message now says so honestly).
+        let refused =
+            insert_account(&pool, "second", "correct-horse-battery-2", "owner", true).await;
+        assert!(
+            refused.is_err(),
+            "create-owner must refuse on a non-empty DB"
+        );
+
+        // Non-empty database: create-user --role owner SUCCEEDS (the
+        // deliberate act the comment always described; pre-fix this was
+        // the failing path the error message recommended).
+        insert_account(&pool, "second", "correct-horse-battery-2", "owner", false)
+            .await
+            .expect("create-user --role owner on a non-empty database");
+        let row: (String,) = sqlx::query_as("SELECT role FROM users WHERE username = 'second'")
+            .fetch_one(&pool)
+            .await
+            .expect("row");
+        assert_eq!(row.0, "owner");
+
+        // Plain create-user (friend) is unchanged and still works.
+        insert_account(&pool, "pal", "correct-horse-battery-3", "friend", false)
+            .await
+            .expect("create-user friend on a non-empty database");
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+        assert_eq!(count, 3);
+    }
 }
