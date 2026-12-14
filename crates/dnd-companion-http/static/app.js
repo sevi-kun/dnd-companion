@@ -11,7 +11,11 @@
 //   - service-worker registration (ADR-005)
 //   - M2 offline foundation (ADR-005): the last-loaded sheet snapshot and the
 //     field-level edit queue live in IndexedDB; queued edits sync against the
-//     sheet revision on reconnect. The full spec §7.1 acceptance is M5.
+//     sheet revision on reconnect.
+//   - M5 offline pass (spec §7.1): explicit offline states for the
+//     server-dependent panels (docs + notes overlays), a queued-edits
+//     counter in the offline badge, an online flush on load, and a
+//     notes-panel refresh when an approved note write lands.
 "use strict";
 
 (function () {
@@ -355,9 +359,38 @@
             .catch(() => { /* offline: keep the last snapshot */ });
     }
 
+    // Offline badge + panel overlays (spec §7.1: server-dependent panels
+    // show a clear offline state instead of failing silently).
     function setOfflineBadge() {
         const el = $("offline-status");
-        if (el) el.hidden = navigator.onLine;
+        if (el) {
+            el.hidden = navigator.onLine;
+            if (!navigator.onLine) {
+                updateQueuedCount().then((count) => {
+                    el.textContent = count > 0
+                        ? "Offline — " + count + " sheet edit(s) queued; they will sync on reconnect."
+                        : "Offline — sheet edits are queued and will sync on reconnect.";
+                }).catch(() => { /* best-effort */ });
+            }
+        }
+        for (const overlay of document.querySelectorAll("[data-panel-offline]")) {
+            overlay.hidden = navigator.onLine;
+        }
+    }
+
+    // How many field-level edits are queued for the active character.
+    function updateQueuedCount() {
+        const info = paneInfo();
+        if (!info) return Promise.resolve(0);
+        return dbGetAll("queue").then((entries) =>
+            entries.filter((e) => e.characterId === info.characterId).length
+        );
+    }
+
+    // Recover the panels when the connection returns: reload open iframes.
+    function reloadPanelsIfOpen() {
+        if (state.docs.open) $("docs-frame").src = docsUrl();
+        if (state.notes.open) $("notes-frame").src = notesUrl();
     }
 
     // Queue one field-level patch for the active character.
@@ -457,11 +490,25 @@
     function wireOffline() {
         window.addEventListener("online", () => {
             setOfflineBadge();
+            reloadPanelsIfOpen();
             const info = paneInfo();
             if (info) flushQueue(info.characterId);
         });
         window.addEventListener("offline", setOfflineBadge);
         setOfflineBadge();
+
+        // A leftover queue from a previous offline session flushes as soon
+        // as the app loads online (the user may have gone offline→offline).
+        if (navigator.onLine) {
+            const info = paneInfo();
+            if (info) flushQueue(info.characterId);
+        }
+
+        // An approved note write (journal, mirror, chat) refreshes the
+        // notes panel so the new page is visible immediately.
+        document.body.addEventListener("notesUpdated", () => {
+            if (state.notes.open) $("notes-frame").src = notesUrl();
+        });
 
         // Queue character mutations while offline (HTMX would fail).
         document.body.addEventListener("htmx:beforeRequest", (event) => {

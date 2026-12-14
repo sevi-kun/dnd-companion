@@ -49,6 +49,11 @@
                         aria-label="Close docs panel">✕</button>
             </div>
             <iframe id="docs-frame" title="5e.tools rules reference"></iframe>
+            <div class="panel-offline" data-panel-offline hidden>
+                <p>Docs are unavailable offline — this panel needs the
+                server. Sheet edits keep working and sync when you
+                reconnect.</p>
+            </div>
             <p class="search-hint" id="docs-hint" role="status"></p>
         </aside>
 
@@ -63,6 +68,11 @@
                         aria-label="Close notes panel">✕</button>
             </div>
             <iframe id="notes-frame" title="Campaign notes (SilverBullet)"></iframe>
+            <div class="panel-offline" data-panel-offline hidden>
+                <p>Notes are unavailable offline — this panel needs the
+                server. Queued sheet edits keep working and sync when you
+                reconnect.</p>
+            </div>
         </aside>
 
         <section class="pane chat-panel" id="chat-panel" hidden aria-label="AI chat">

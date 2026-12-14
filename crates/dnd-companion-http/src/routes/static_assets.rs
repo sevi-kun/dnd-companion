@@ -47,6 +47,11 @@ static ASSETS: &[Asset] = &[
         mime: "image/svg+xml",
         body: include_bytes!("../../static/favicon.svg"),
     },
+    Asset {
+        path: "offline.html",
+        mime: "text/html; charset=utf-8",
+        body: include_bytes!("../../static/offline.html"),
+    },
 ];
 
 /// `GET /favicon.ico`: the M1-deferred favicon route. Modern browsers accept
