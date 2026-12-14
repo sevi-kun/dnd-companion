@@ -12,10 +12,18 @@
 mod config;
 mod db;
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use anyhow::{Context, Result, bail};
 use config::Config;
+use dnd_companion_ai::ollama::OllamaClient;
+use dnd_companion_ai::ports::{NotesAccess, RulesSearch};
+use dnd_companion_ai::tool_loop::MAX_ITERATIONS;
 use dnd_companion_http::auth::{self, LoginRateLimiter};
-use dnd_companion_http::state::{AppState, HttpSettings, IndexSettings};
+use dnd_companion_http::state::{AiSettings, AiStatus, AppState, HttpSettings, IndexSettings};
+use dnd_companion_index::{EmbeddingSearch, EmbeddingWriter, IndexRulesSearch};
+use dnd_companion_notes::StubNotes;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,6 +35,7 @@ fn main() -> Result<()> {
         Some("create-owner") => runtime.block_on(create_account(&args[1..], "owner")),
         Some("create-user") => runtime.block_on(create_account(&args[1..], "")),
         Some("reindex") => runtime.block_on(reindex(&args[1..])),
+        Some("embed") => runtime.block_on(embed(&args[1..])),
         Some("healthcheck") => runtime.block_on(healthcheck()),
         Some("help") | Some("--help") | Some("-h") => {
             print_usage();
@@ -46,6 +55,9 @@ fn print_usage() {
     println!("  create-user NAME [--role friend|owner]  invite a user");
     println!("  reindex [--force]     rebuild the rules index (run after updating 5e.tools;");
     println!("                        --force rebuilds even when the content fingerprint matches)");
+    println!(
+        "  embed                 write missing rules embeddings (only with DND_LLM_EMBEDDINGS_ENABLED=true)"
+    );
     println!("  healthcheck           probe GET /healthz and exit 0/1");
 }
 
@@ -103,7 +115,106 @@ async fn serve() -> Result<()> {
         providers: cfg.rules_sources.providers.clone(),
         embeddings_enabled: cfg.llm.embeddings_enabled,
     };
-    let state = AppState::new(pool, settings, LoginRateLimiter::new(), index)?;
+
+    // M4 AI wiring (ADR-006): the Ollama client is the only LLM seam; the
+    // capability is probed at startup (non-fatal — the chat starts in its
+    // offline state and re-probes lazily on /chat/status and on send).
+    let call_timeout = Duration::from_secs(cfg.llm.timeout_secs.max(1));
+    let llm: Arc<dyn dnd_companion_ai::LlmClient> = Arc::new(
+        OllamaClient::new(
+            cfg.llm.endpoint.clone(),
+            cfg.llm.model.clone(),
+            cfg.llm.embed_model.clone(),
+            Duration::from_secs(5),
+            call_timeout,
+        )
+        .context("could not build the LLM client")?,
+    );
+    let probed = tokio::time::timeout(Duration::from_secs(10), llm.capabilities()).await;
+    let ai_status = match probed {
+        Ok(Ok(caps)) => {
+            tracing::info!(tools = caps.tools, model = %cfg.llm.model, "LLM capability probed");
+            AiStatus {
+                available: true,
+                tools: caps.tools,
+                model: cfg.llm.model.clone(),
+            }
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(%e, "LLM capability probe failed; chat starts offline");
+            AiStatus {
+                available: false,
+                tools: false,
+                model: cfg.llm.model.clone(),
+            }
+        }
+        Err(_) => {
+            tracing::warn!("LLM capability probe timed out; chat starts offline");
+            AiStatus {
+                available: false,
+                tools: false,
+                model: cfg.llm.model.clone(),
+            }
+        }
+    };
+    let rules_search: Arc<dyn RulesSearch> = if cfg.llm.embeddings_enabled {
+        Arc::new(IndexRulesSearch::with_embeddings(
+            pool.clone(),
+            EmbeddingSearch {
+                client: llm.clone(),
+                model: cfg.llm.embed_model.clone(),
+            },
+        ))
+    } else {
+        Arc::new(IndexRulesSearch::fts_only(pool.clone()))
+    };
+    let notes: Arc<dyn NotesAccess> = Arc::new(StubNotes);
+    let turn_timeout = call_timeout * (MAX_ITERATIONS as u32 + 2);
+    let ai = AiSettings::new(
+        llm.clone(),
+        rules_search,
+        notes,
+        ai_status,
+        call_timeout,
+        turn_timeout,
+    );
+    let state = AppState::new(pool.clone(), settings, LoginRateLimiter::new(), index, ai)?;
+
+    // Embeddings writer (M4 seam): when enabled, keep the vectors filled in
+    // the background; a re-index clears stale vectors and this refills them.
+    if cfg.llm.embeddings_enabled {
+        let pool_bg = pool.clone();
+        let client_bg = llm.clone();
+        let model_bg = cfg.llm.embed_model.clone();
+        tokio::spawn(async move {
+            loop {
+                let report = {
+                    let writer = EmbeddingWriter::new(&pool_bg, &*client_bg, &model_bg);
+                    writer.embed_missing(None, 100).await
+                };
+                match report {
+                    Ok(rep) if rep.embedded > 0 => {
+                        tracing::info!(
+                            embedded = rep.embedded,
+                            batches = rep.batches,
+                            "rules embeddings written"
+                        );
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                    Ok(_) => {
+                        // Nothing missing: re-check periodically (a re-index
+                        // clears vectors and this refills them).
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                    Err(e) => {
+                        tracing::warn!(%e, "embeddings writer run failed (will retry)");
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                }
+            }
+        });
+    }
+
     let app = dnd_companion_http::router(state);
 
     let listener = tokio::net::TcpListener::bind(cfg.http_addr)
@@ -259,6 +370,38 @@ async fn reindex(args: &[String]) -> Result<()> {
     for ruleset in &report.purged {
         println!("[reindex] {ruleset}: purged (no provider configured for this ruleset any more)");
     }
+    Ok(())
+}
+
+/// Writes missing rules embeddings via the configured Ollama endpoint
+/// (the M4 embeddings seam; a no-op suggestion when the flag is off — the
+/// vectors are only used when `DND_LLM_EMBEDDINGS_ENABLED=true`).
+async fn embed(args: &[String]) -> Result<()> {
+    if let Some(arg) = args.first() {
+        bail!("unexpected argument: {arg} (usage: embed)");
+    }
+    init_tracing();
+    let cfg = Config::load()?;
+    if !cfg.llm.embeddings_enabled {
+        println!("[embed] DND_LLM_EMBEDDINGS_ENABLED is off — nothing to do (FTS5-only mode)");
+        return Ok(());
+    }
+    let pool = db::connect(&cfg.database_url).await?;
+    db::migrate(&pool).await?;
+    let call_timeout = Duration::from_secs(cfg.llm.timeout_secs.max(1));
+    let client = OllamaClient::new(
+        cfg.llm.endpoint.clone(),
+        cfg.llm.model.clone(),
+        cfg.llm.embed_model.clone(),
+        Duration::from_secs(5),
+        call_timeout,
+    )?;
+    let writer = EmbeddingWriter::new(&pool, &client, &cfg.llm.embed_model);
+    let report = writer.embed_missing(None, 1000).await?;
+    println!(
+        "[embed] embedded {} entities in {} batches ({} skipped bad vectors)",
+        report.embedded, report.batches, report.skipped_bad_vectors
+    );
     Ok(())
 }
 
