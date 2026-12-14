@@ -5,11 +5,13 @@ A self-hosted web application for playing D&D 5e (2014 rules) and D&D 5.5e
 assistant, embedding the 5e.tools documentation sites and a SilverBullet notes
 space as panels. Built with Rust, axum, HTMX, and SQLite.
 
-**Status:** M5 — notes + AI polish. The full stack runs: character sheets,
-the rules index, the AI assistant with tool calling and approval-gated
-proposals, and the notes integration (search/read through silverbullet-mcp,
-approval-gated note writes, the journal command, the markdown sheet
-mirror). Remaining: M6 extensions. The product spec lives in
+**Status:** M6 — extensions (the final planned milestone). The full stack
+runs: character sheets, the rules index, the AI assistant with tool
+calling and approval-gated proposals, the notes integration
+(search/read through silverbullet-mcp, approval-gated note writes, the
+journal command, the markdown sheet mirror), and the M6 extensions (the
+encounter/prep view, homebrew drop-folder ingestion, chat commands,
+index-backed pickers, the docked chat option). The product spec lives in
 [`docs/SPEC.md`](docs/SPEC.md), the architecture (with ADRs and the threat
 model) in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and per-milestone
 build logs in [`docs/SESSIONS/`](docs/SESSIONS) (the M5 one documents the
