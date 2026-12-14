@@ -8,3 +8,11 @@ repository.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+serde.workspace = true
+# arbitrary_precision: quarantined/unknown JSON numbers keep their exact
+# literal through a parse → re-serialize round trip, so export → import →
+# export stays byte-identical even for values outside the i64/u64 range.
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
+thiserror.workspace = true

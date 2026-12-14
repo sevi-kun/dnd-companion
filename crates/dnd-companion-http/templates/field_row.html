@@ -1,0 +1,22 @@
+{#- One computed stat cell with its override editor. Used included in
+    sheet_pane.html (loop var `cell`, plus `character_id` let-bound by the
+    caller) and standalone as the POST /characters/{id}/override response. -#}
+<div class="stat-cell{% if cell.overridden %} overridden{% endif %}" id="field-{{ cell.key }}">
+    <span class="stat-label">{{ cell.label }}</span>
+    <span class="stat-value {% if cell.overridden %}overridden{% else %}computed{% endif %}"
+          {% if let Some(c) = cell.computed %}title="computed: {{ c }}"{% endif %}>{{ cell.value }}</span>
+    {% if cell.overridden %}
+    <span class="edited-flag" {% if let Some(c) = cell.computed %}title="edited — computed: {{ c }}"{% endif %}>edited</span>
+    {% endif %}
+    <details class="ovr-edit no-print">
+        <summary title="Manually override this computed value">✎</summary>
+        <form hx-post="/characters/{{ character_id }}/override"
+              hx-target="[id='field-{{ cell.key }}']" hx-swap="outerHTML">
+            <input type="hidden" name="path" value="{{ cell.key }}">
+            <label>value <input type="text" name="value" value="{{ cell.value }}" size="6"></label>
+            <button type="submit" name="op" value="set">Set</button>
+            <button type="submit" name="op" value="clear" title="Reset to the computed value">Reset</button>
+        </form>
+        {% if let Some(e) = cell.error %}<p class="field-error" role="alert">{{ e }}</p>{% endif %}
+    </details>
+</div>

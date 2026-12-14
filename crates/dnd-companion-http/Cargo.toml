@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+dnd-companion-core = { path = "../dnd-companion-core", version = "0.1.0" }
 argon2.workspace = true
 askama.workspace = true
 axum.workspace = true

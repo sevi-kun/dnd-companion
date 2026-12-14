@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>Import character — dnd-companion</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/htmx.min.js" defer></script>
+    <script src="/static/app.js" defer></script>
+</head>
+<body class="form-page" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+    <main class="form-card">
+        <h1>Import a character sheet</h1>
+        <p class="hint">Paste an exported sheet JSON (spec §4.4). It is validated
+        strictly (size cap, schema, unknown fields quarantined with warnings)
+        and you get a preview diff before anything is committed.</p>
+
+        {% if let Some(e) = error %}<p class="form-errors" role="alert">{{ e }}</p>{% endif %}
+
+        <form hx-post="/characters/import/preview" hx-target="#import-result" hx-swap="innerHTML" class="sheet-form">
+            <fieldset>
+                <legend>Target</legend>
+                <label><input type="radio" name="target" value="" checked> Create a new character</label>
+                {% for c in characters %}
+                <label><input type="radio" name="target" value="{{ c.id }}"> Replace '{{ c.name }}' ({{ c.ruleset }})</label>
+                {% endfor %}
+            </fieldset>
+            <fieldset>
+                <legend>Sheet JSON (max 1 MiB)</legend>
+                <textarea name="payload" rows="16" required maxlength="1048576"
+                          placeholder='{"schemaVersion": 1, "ruleset": "2024", ...}'></textarea>
+            </fieldset>
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Preview import</button>
+                <a class="btn" href="/">Cancel</a>
+            </div>
+        </form>
+
+        <div id="import-result"></div>
+    </main>
+</body>
+</html>

@@ -45,3 +45,7 @@ time = { version = "0.3", features = ["formatting", "parsing"] }
 dotenvy = "0.15"
 url = "2"
 tower = "0.5"
+# M2: hidden (no-echo) password prompt for the invite CLI when stdin is a
+# terminal; piped stdin keeps the old line-read behavior. Recorded in
+# docs/SESSIONS/M2.md (M1 deferred item).
+rpassword = "7"

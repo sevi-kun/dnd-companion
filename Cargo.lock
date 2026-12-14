@@ -371,6 +371,7 @@ dependencies = [
  "dnd-companion-http",
  "dotenvy",
  "reqwest",
+ "rpassword",
  "sqlx",
  "tempfile",
  "tokio",
@@ -382,6 +383,11 @@ dependencies = [
 [[package]]
 name = "dnd-companion-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "dnd-companion-http"
@@ -391,6 +397,7 @@ dependencies = [
  "argon2",
  "askama",
  "axum",
+ "dnd-companion-core",
  "getrandom 0.3.4",
  "reqwest",
  "serde",
@@ -1259,6 +1266,27 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
+]
+
+[[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
