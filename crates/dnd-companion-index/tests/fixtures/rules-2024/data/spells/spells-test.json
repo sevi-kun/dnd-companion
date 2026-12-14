@@ -1,0 +1,13 @@
+{
+	"spell": [
+		{
+			"name": "Lumen Step",
+			"source": "T24",
+			"page": 111,
+			"level": 1,
+			"entries": [
+				"You step into light and reappear nearby. {@status Invisible|T24} until the end of your turn, then the light dims."
+			]
+		}
+	]
+}

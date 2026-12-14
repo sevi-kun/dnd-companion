@@ -1,0 +1,35 @@
+{
+	"race": [
+		{
+			"name": "Dustborn",
+			"source": "TEST",
+			"page": 42,
+			"size": ["M"],
+			"entries": [
+				"Shaped from animated sand, the dustborn neither eat nor sleep.",
+				{
+					"type": "entries",
+					"name": "Sandform",
+					"entries": [
+						"As a bonus action, you collapse into loose sand until the end of your next turn."
+					]
+				}
+			]
+		}
+	],
+	"subrace": [
+		{
+			"name": "Glasskin Dustborn",
+			"source": "TEST",
+			"entries": [
+				"Your surface vitrifies in strong light. You have resistance to fire damage."
+			]
+		}
+	],
+	"unknownFutureType": [
+		{
+			"name": "Skipped",
+			"source": "TEST"
+		}
+	]
+}

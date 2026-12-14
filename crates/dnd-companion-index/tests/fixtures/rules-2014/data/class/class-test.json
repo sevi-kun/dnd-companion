@@ -1,0 +1,58 @@
+{
+	"class": [
+		{
+			"name": "Stormcaller",
+			"source": "TEST",
+			"page": 55,
+			"hd": {"number": 6, "faces": 8},
+			"casterProgression": "full",
+			"spellcastingAbility": "cha",
+			"classFeatures": ["Template Reference Not Followed || 1st-level Stormcaller feature"],
+			"entries": [
+				"A wielder of sky-song. {@spell Zephyr Bolt|TEST} is a Stormcaller staple."
+			]
+		}
+	],
+	"subclass": [
+		{
+			"name": "Eye of the Squall",
+			"source": "TEST",
+			"className": "Stormcaller",
+			"classSource": "TEST",
+			"shortName": "Squall",
+			"subclassFeatures": ["Subclass Template Reference Not Followed || 3rd-level Eye of the Squall feature"]
+		}
+	],
+	"classFeature": [
+		{
+			"name": "Sky-Song Aria",
+			"source": "TEST",
+			"className": "Stormcaller",
+			"classSource": "TEST",
+			"level": 1,
+			"entries": [
+				"When you cast a Stormcaller spell with thunder damage, the sound carries for a mile."
+			]
+		},
+		{
+			"name": "Sky-Song Aria",
+			"source": "TEST2",
+			"className": "Stormcaller",
+			"classSource": "TEST",
+			"level": 2,
+			"entries": ["Second source, same name: still indexed (source differs)."]
+		}
+	],
+	"subclassFeature": [
+		{
+			"name": "Squall Shield",
+			"source": "TEST",
+			"className": "Stormcaller",
+			"classSource": "TEST",
+			"subclassShortName": "Squall",
+			"subclassSource": "TEST",
+			"level": 3,
+			"entries": ["You weave wind into a shield. Allies gain +2 AC against ranged attacks."]
+		}
+	]
+}
