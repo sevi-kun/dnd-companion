@@ -91,6 +91,11 @@ services:
     tmpfs: [/tmp]
     volumes:
       - /opt/dnd-companion/data:/var/lib/dnd-companion:Z
+      # Rules-index sources (M3): read-only mounts of the 5e.tools clones
+      # so the app can ingest them (paths per deploy/.env.example's
+      # DND_RULES_SOURCES_* keys; spec §7.3 — the app never writes them).
+      - /opt/dnd-companion/5etools-2014:/srv/5etools-2014:ro,Z
+      - /opt/dnd-companion/5etools-2024:/srv/5etools-2024:ro,Z
     healthcheck:
       test: ["CMD", "dnd-companion", "healthcheck"]
       interval: 30s

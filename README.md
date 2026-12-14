@@ -173,10 +173,15 @@ systemctl --user status dnd-companion.service  # health: /healthz
 pulls the SilverBullet/MCP/nginx images (recording digests under
 `rollback/`), rebuilds the app image from the current git checkout,
 restarts the units in dependency order (static → SilverBullet/MCP → app),
-and verifies health. The rules-index re-index hook arrives with M3.
+and verifies health, then re-indexes the rules index (M3):
+`podman exec dnd-companion dnd-companion reindex` — idempotent, an
+unchanged 5e.tools content fingerprint is a no-op. The same command runs
+standalone; the owner can also trigger it from the admin view at
+`/admin/index` (status: per-ruleset entity counts, last build, fingerprint).
 
 - **5e.tools**: `git pull` inside the clone (update.sh does this). The app
-  never modifies the clones.
+  never modifies the clones; it only reads them (through the read-only
+  mounts and the `DND_RULES_SOURCES_*` provider list) during a re-index.
 - **SilverBullet**: new image tag (edit `deploy/update.sh` and the unit,
   then run update.sh). The space is a bind mount and is never touched.
 - **dnd-companion**: `git fetch && git checkout <tag>` in `src/`, then
