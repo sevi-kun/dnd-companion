@@ -24,6 +24,7 @@ pub mod abilities;
 pub mod citation;
 pub mod derive;
 pub mod importexport;
+pub mod note_path;
 pub mod patch;
 pub mod ruleref;
 pub mod ruleset;

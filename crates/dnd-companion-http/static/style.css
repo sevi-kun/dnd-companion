@@ -151,18 +151,56 @@ button[aria-pressed="true"] {
 
 .layout {
     flex: 1;
-    display: grid;
-    grid-template-columns: 1fr 0fr 0fr;
+    display: flex;
     gap: 0.5rem;
-    padding: 0.5rem;
+    padding: 0;
     min-height: 0;
 }
 
-.layout.notes-open { grid-template-columns: 1fr 0fr 24rem; }
-.layout.docs-open { grid-template-columns: minmax(14rem, 1fr) 32rem 0fr; }
-.layout.docs-open.notes-open { grid-template-columns: minmax(10rem, 1fr) 28rem 22rem; }
+/* The sheet pane is the flexible main area; the side panels are docked
+   (issue #62: flush to the viewport edge, no gaps). Panels pinned to the
+   left reorder ahead of the sheet via the pinned-left order. */
+.sheet-pane {
+    flex: 1 1 auto;
+    margin: 0.5rem;
+    min-width: 14rem;
+}
+.side-panel {
+    flex: 0 0 auto;
+    width: 24rem;
+}
+#docs-panel { width: 32rem; }
+.side-panel.pinned-left { order: -2; }
+.side-panel.pinned-right {
+    margin-right: 0; /* flush to the viewport edge */
+    border-right: none;
+    border-radius: var(--radius) 0 0 var(--radius);
+}
+.side-panel.pinned-left {
+    margin-left: 0; /* flush to the viewport edge */
+    border-left: none;
+    border-radius: 0 var(--radius) var(--radius) 0;
+}
+/* Both panels on the same side stack side-by-side (docs keeps the outer
+   edge via its DOM order); nothing extra needed. */
+/* Edge drag-resize handle (issue #62): a grab strip on the inner edge. */
+.panel-drag-handle {
+    position: absolute;
+    top: 3rem; /* below the panel header */
+    bottom: 0;
+    width: 7px;
+    cursor: ew-resize;
+    z-index: 4;
+}
+.pinned-right .panel-drag-handle { left: -4px; }
+.pinned-left .panel-drag-handle { right: -4px; }
+.panel-drag-handle:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
 
 .pane {
+    position: relative; /* offline overlays position against the panel */
     min-width: 0;
     min-height: 0;
     background: var(--bg-panel);
@@ -497,6 +535,48 @@ iframe {
     z-index: 20;
     margin: 0;
 }
+
+/* Offline overlay for the server-dependent panels (spec §7.1). */
+.panel-offline {
+    position: absolute;
+    inset: 0;
+    top: 3rem; /* below the panel header */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 1.5rem;
+    background: var(--bg, #14161a);
+    color: var(--fg, #d8dce2);
+    z-index: 5;
+}
+
+/* Note-write proposal cards (M5 approval gate). */
+.note-proposal-card .note-diff {
+    max-height: 18rem;
+    overflow: auto;
+    font-size: 0.8rem;
+    line-height: 1.35;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: rgba(127, 127, 127, 0.08);
+    border: 1px solid rgba(127, 127, 127, 0.25);
+    border-radius: 6px;
+    padding: 0.5rem 0.65rem;
+    margin: 0.35rem 0;
+}
+.note-proposal-card .diff-add { color: #7fd18c; }
+.note-proposal-card .diff-remove { color: #e08c8c; }
+.code-chip {
+    font-family: ui-monospace, monospace;
+    font-size: 0.78rem;
+    background: rgba(127, 127, 127, 0.12);
+    border-radius: 6px;
+    padding: 0.1rem 0.45rem;
+}
+.chat-pending-notes { padding: 0.25rem 0.75rem 0.5rem; }
+.chat-pending-notes h3 { font-size: 0.85rem; margin: 0.4rem 0; opacity: 0.8; }
+
 
 /* --- M2: forms (create/edit/import) ---------------------------------------- */
 

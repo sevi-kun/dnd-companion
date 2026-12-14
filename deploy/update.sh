@@ -1,12 +1,17 @@
 #!/bin/sh
-# dnd-companion update script — M1 skeleton (spec §5.4: pull 5etools
+# dnd-companion update script (spec §5.4, completed in M5: pull 5etools
 # mirrors, pull third-party images, rebuild the app image from git,
-# restart units in dependency order, verify health; refined per milestone).
+# restart units in dependency order — quadlet units OR the compose stack —
+# trigger a re-index, and verify HEALTH (container healthchecks + the
+# app's /healthz), not mere unit liveness. Rollback evidence (image
+# digests, app git SHA) is recorded under $DEPLOY_ROOT/rollback/ — the
+# procedure is documented in the README's "Updating" section.
 #
-# Safety rules (spec §8): fixed-argument commands only — nothing here runs
-# a shell with user-controlled data (CWE-78). All paths come from the
-# variables below; edit them once for your host. Real values stay out of
-# the repo (ADR-008).
+# Safety rules (spec §8, CWE-78): fixed-argument commands only — nothing
+# here runs a shell with user-controlled data. All paths come from the
+# variables below; edit them once for your host (the compose path reads
+# DND_STACK_DIR from deploy/.env, written by `just dev`). Real values stay
+# out of the repo (ADR-008).
 #
 # Usage: deploy/update.sh   (run on the host, inside the deployment dir)
 
@@ -73,29 +78,52 @@ git -C "$REPO_DIR" rev-parse --short HEAD > "$DEPLOY_ROOT/rollback/app.gitsha"
 $PODMAN build -f "$REPO_DIR/deploy/Containerfile" -t dnd-companion:latest "$REPO_DIR"
 
 # --- 4. Restart units in dependency order -----------------------------------
-# Static docs first, then SilverBullet + MCP, then the app. Stopping order
-# is the reverse. (Quadlet units; podman-compose users: adapt the names.)
+# Static docs first, then SilverBullet + MCP, then the app (compose's
+# depends_on expresses the same order). Quadlet units are the production
+# path; the compose stack (the `just dev` layout) is the fallback.
 if systemctl --user is-active --quiet dnd-companion.service 2>/dev/null; then
     HAS_UNITS=1
 else
     HAS_UNITS=0
-    log "NOTE: quadlet units not found; restart your stack manually"
+    log "quadlet units not found"
+    if $PODMAN container exists dnd-companion 2>/dev/null; then
+        HAS_COMPOSE=1
+    else
+        HAS_COMPOSE=0
+        log "ERROR: neither quadlet units nor the compose stack found — \
+bring the stack up first (just dev on the dev host, README on the \
+deployment host)"
+        exit 1
+    fi
 fi
 
 if [ "$HAS_UNITS" = "1" ]; then
     systemctl --user stop dnd-companion.service
-    for unit in silverbullet-mcp silverbullet 5etools-2024 5etools-2014; do
+    # Restart dependencies first (bottom-up): docs, SilverBullet, then
+    # silverbullet-mcp (it reconnects to SilverBullet), then the app.
+    for unit in 5etools-2014 5etools-2024 silverbullet silverbullet-mcp; do
         systemctl --user restart "$unit.service"
     done
     systemctl --user start dnd-companion.service
+elif [ "$HAS_COMPOSE" = "1" ]; then
+    log "restarting the compose stack (dependency order via depends_on)"
+    ENV_FILE="$REPO_DIR/deploy/.env"
+    if [ ! -f "$ENV_FILE" ]; then
+        log "ERROR: $ENV_FILE missing (generate it with: just dev)"
+        exit 1
+    fi
+    # --force-recreate also refreshes SELinux labels on swapped content.
+    $PODMAN compose --file "$REPO_DIR/deploy/compose.yaml" \
+        --env-file "$ENV_FILE" up --detach --force-recreate
 fi
 
-# --- 5. Verify health --------------------------------------------------------
+# --- 5. Verify health (not mere liveness) ------------------------------------
 log "verifying health"
-for unit in 5etools-2014 5etools-2024 silverbullet silverbullet-mcp dnd-companion; do
-    if [ "$HAS_UNITS" = "1" ]; then
-        systemctl --user is-active "$unit.service" \
-            || { log "ERROR: $unit is not active"; exit 1; }
+for c in 5etools-2014-static 5etools-2024-static silverbullet silverbullet-mcp dnd-companion; do
+    status="$($PODMAN inspect --format '{{.State.Health.Status}}' "$c" 2>/dev/null || echo missing)"
+    if [ "$status" != "healthy" ]; then
+        log "ERROR: $c is '$status' — inspect with: $PODMAN logs $c"
+        exit 1
     fi
 done
 

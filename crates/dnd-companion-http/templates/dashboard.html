@@ -42,13 +42,22 @@
                        placeholder="Search the rules (e.g. fireball)" maxlength="128">
                 <button type="button" id="docs-search-go" title="Jump to entry">Jump</button>
                 <button type="button" class="panel-resize" data-target="docs-panel" data-delta="-40"
-                        title="Narrow docs panel">◀</button>
+                        title="Narrow docs panel (keyboard: focus the drag handle and press ←)">◀</button>
                 <button type="button" class="panel-resize" data-target="docs-panel" data-delta="40"
-                        title="Widen docs panel">▶</button>
+                        title="Widen docs panel (keyboard: focus the drag handle and press →)">▶</button>
+                <button type="button" id="docs-side" aria-label="Move docs panel to the other side"
+                        title="Move docs panel to the other side">⇄</button>
                 <button type="button" class="panel-close" id="docs-close"
                         aria-label="Close docs panel">✕</button>
             </div>
             <iframe id="docs-frame" title="5e.tools rules reference"></iframe>
+            <div class="panel-drag-handle" id="docs-drag-handle" tabindex="0" role="separator"
+                 aria-orientation="vertical" aria-label="Resize docs panel (drag, or focus and use ← →)"></div>
+            <div class="panel-offline" data-panel-offline hidden>
+                <p>Docs are unavailable offline — this panel needs the
+                server. Sheet edits keep working and sync when you
+                reconnect.</p>
+            </div>
             <p class="search-hint" id="docs-hint" role="status"></p>
         </aside>
 
@@ -56,13 +65,22 @@
             <div class="panel-header">
                 <span class="panel-title">Notes</span>
                 <button type="button" class="panel-resize" data-target="notes-panel" data-delta="-40"
-                        title="Narrow notes panel">◀</button>
+                        title="Narrow notes panel (keyboard: focus the drag handle and press ←)">◀</button>
                 <button type="button" class="panel-resize" data-target="notes-panel" data-delta="40"
-                        title="Widen notes panel">▶</button>
+                        title="Widen notes panel (keyboard: focus the drag handle and press →)">▶</button>
+                <button type="button" id="notes-side" aria-label="Move notes panel to the other side"
+                        title="Move notes panel to the other side">⇄</button>
                 <button type="button" class="panel-close" id="notes-close"
                         aria-label="Close notes panel">✕</button>
             </div>
             <iframe id="notes-frame" title="Campaign notes (SilverBullet)"></iframe>
+            <div class="panel-drag-handle" id="notes-drag-handle" tabindex="0" role="separator"
+                 aria-orientation="vertical" aria-label="Resize notes panel (drag, or focus and use ← →)"></div>
+            <div class="panel-offline" data-panel-offline hidden>
+                <p>Notes are unavailable offline — this panel needs the
+                server. Queued sheet edits keep working and sync when you
+                reconnect.</p>
+            </div>
         </aside>
 
         <section class="pane chat-panel" id="chat-panel" hidden aria-label="AI chat">

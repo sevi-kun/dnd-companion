@@ -6,6 +6,11 @@
 *.env
 !.env.example
 
+# The sanctioned local compose override repoints bind mounts at private
+# host paths (issue #63 (h)) — one accidental `git add -A` away from
+# publishing them otherwise (the fix-pass-2 incident).
+deploy/compose.local.yaml
+
 # Local deployment details (real hostname, LAN endpoints, ports, tokens)
 docs/DEPLOYMENT.local.md
 

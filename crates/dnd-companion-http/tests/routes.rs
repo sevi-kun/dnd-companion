@@ -15,7 +15,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode};
 use dnd_companion_http::auth::{self, LoginRateLimiter};
-use dnd_companion_http::state::{AiSettings, AppState, HttpSettings, IndexSettings};
+use dnd_companion_http::state::{AiSettings, AppState, HttpSettings, IndexSettings, NotesSettings};
 use dnd_companion_http::{CSRF_HEADER, LOGIN_CSRF_COOKIE, SESSION_COOKIE, router};
 use tower::ServiceExt;
 use url::Url;
@@ -63,6 +63,7 @@ async fn test_app_with(settings: HttpSettings) -> TestApp {
         LoginRateLimiter::new(),
         IndexSettings::empty(),
         AiSettings::offline("test-model"),
+        NotesSettings::unconfigured(),
     )
     .unwrap();
     TestApp {
@@ -544,6 +545,30 @@ async fn proxy_forwards_to_upstream_and_strips_session_cookie() {
     assert!(!headers.contains_key("content-security-policy"));
 }
 
+/// Issue #63: a down proxied backend renders the friendly "backend not
+/// running — see `just dev`" page instead of a raw 502 inside the iframe.
+#[tokio::test]
+async fn proxy_downstream_failure_is_friendly() {
+    let mut settings = base_settings();
+    // 127.0.0.1:9 is a closed port in this environment (the tests'
+    // "unreachable upstream" convention).
+    settings.notes_url = Url::parse("http://127.0.0.1:9").unwrap();
+    let app = test_app_with(settings).await;
+    create_owner(&app, "meridia").await;
+    let session_cookie = login(&app, "meridia", STRONG_PASSWORD).await;
+
+    let (status, headers, body) =
+        send(&app, "GET", "/notes/", &[("cookie", &session_cookie)]).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body.contains("Backend not running"), "{body}");
+    assert!(body.contains("just dev"), "{body}");
+    assert!(body.contains("SilverBullet notes backend"), "{body}");
+    assert_eq!(
+        headers.get("content-type").unwrap(),
+        "text/html; charset=utf-8"
+    );
+}
+
 #[tokio::test]
 async fn proxy_mutating_request_without_csrf_header_is_forwarded() {
     // Finding #17: the embedded apps (e.g. SilverBullet's save API) send
@@ -671,4 +696,303 @@ async fn dummy_hash_is_parseable_phc_string() {
         dnd_companion_http::auth::dummy_hash_for_timing(),
         "anything"
     ));
+}
+
+/// #59 control audit pin: every interactive control the dashboard renders
+/// has its handler wired (app.js/chat.js id or an hx-post/href route) —
+/// new M5 controls included (side toggles, drag handles, journal, mirror).
+#[tokio::test]
+async fn dashboard_controls_are_wired() {
+    let app = test_app_with(base_settings()).await;
+    create_owner(&app, "meridia").await;
+    let session_cookie = login(&app, "meridia", STRONG_PASSWORD).await;
+
+    let (status, _, body) = send(&app, "GET", "/", &[("cookie", &session_cookie)]).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Panel controls handled by app.js (each has an addEventListener id).
+    for id in [
+        "toggle-docs",
+        "toggle-notes",
+        "toggle-chat",
+        "logout",
+        "docs-ed-2024",
+        "docs-ed-2014",
+        "docs-search",
+        "docs-search-go",
+        "docs-close",
+        "notes-close",
+        "docs-side",
+        "notes-side",
+        "docs-drag-handle",
+        "notes-drag-handle",
+        "offline-status",
+    ] {
+        assert!(body.contains(&format!("id=\"{id}\"")), "{id} missing");
+    }
+    // Server-side routes for the link/button controls.
+    for route in ["/characters/new", "/characters/import", "/logout"] {
+        assert!(body.contains(route), "{route} missing");
+    }
+    // No dead placeholder buttons: every <button has type= and either an
+    // id, an hx-*, or a form context.
+    assert!(!body.contains("disabled>M5"), "labeled-deferral leftovers");
+    // (Finding #69: the stronger half of the #59 pin is
+    // `every_hx_control_target_is_a_registered_route` below — it
+    // enumerates every hx-verb target in every template against the
+    // router. This test keeps the rendered-dashboard ID checks.)
+}
+
+// Finding #66: the raw-backslash prefix escape (live-proven by the review
+// against the real SilverBullet 3.0.1 — `GET /notes/..\..\.instance`
+// returned SB's root instance JSON). Pinned here against a wiremock
+// upstream: the jail must fail closed BEFORE any request leaves, for the
+// raw form, the %5C form, and the plain ../ control.
+#[tokio::test]
+async fn proxy_backslash_escape_never_reaches_upstream() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("upstream reached"))
+        .mount(&server)
+        .await;
+
+    let mut settings = base_settings();
+    settings.notes_url = Url::parse(&format!("{}/notes", server.uri())).unwrap();
+    let app = test_app_with(settings).await;
+    create_owner(&app, "meridia").await;
+    let session_cookie = login(&app, "meridia", STRONG_PASSWORD).await;
+
+    // The reviewer's live proof, verbatim (raw backslashes in the URI).
+    let (status, _, body) = send(
+        &app,
+        "GET",
+        "/notes/..\\..\\.instance",
+        &[("cookie", &session_cookie)],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "raw-backslash escape must fail closed, got body: {body}"
+    );
+    // The percent-encoded variant must land in the same rejection — the
+    // jail must not lean on the upstream's own parsing.
+    let (status, _, _) = send(
+        &app,
+        "GET",
+        "/notes/..%5C..%5C.instance",
+        &[("cookie", &session_cookie)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "%5C variant");
+    // The plain ../ control.
+    let (status, _, _) = send(
+        &app,
+        "GET",
+        "/notes/../../.instance",
+        &[("cookie", &session_cookie)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "../ control");
+
+    // No request may have left for the upstream (count = 0).
+    let received = server.received_requests().await.unwrap_or_default();
+    assert!(
+        received.is_empty(),
+        "no upstream request expected, got {} ({received:?})",
+        received.len()
+    );
+
+    // Control: normal panel traffic through the proxy still works.
+    let (status, _, body) = send(
+        &app,
+        "GET",
+        "/notes/.instance",
+        &[("cookie", &session_cookie)],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "normal proxy traffic must still work"
+    );
+    assert_eq!(body, "upstream reached");
+}
+
+// Finding #69: the #59 pin now does what its claim says. The old test
+// asserted a hardcoded ID list and three route strings; a newly added
+// dead `hx-post` button would NOT have failed it. This pin enumerates
+// every `hx-(get|post|put|patch|delete)="…"` target across ALL templates
+// and asserts each matches a route registered in the router — so any
+// control whose target is not a real route fails the suite.
+//
+// axum offers no route introspection, so the registered patterns are
+// collected from the router's registration literals (`include_str!` of
+// routes/mod.rs): remove a route there and the pattern disappears here
+// too — the check cannot drift from the actual router.
+
+/// Every template (the four without hx-verb attributes today are scanned
+/// too, so a new control added to ANY template is covered).
+const HX_TEMPLATES: &[(&str, &str)] = &[
+    (
+        "assist_result.html",
+        include_str!("../templates/assist_result.html"),
+    ),
+    (
+        "character_form.html",
+        include_str!("../templates/character_form.html"),
+    ),
+    (
+        "chat_messages.html",
+        include_str!("../templates/chat_messages.html"),
+    ),
+    (
+        "chat_panel.html",
+        include_str!("../templates/chat_panel.html"),
+    ),
+    (
+        "dashboard.html",
+        include_str!("../templates/dashboard.html"),
+    ),
+    (
+        "field_row.html",
+        include_str!("../templates/field_row.html"),
+    ),
+    (
+        "import_page.html",
+        include_str!("../templates/import_page.html"),
+    ),
+    (
+        "import_preview.html",
+        include_str!("../templates/import_preview.html"),
+    ),
+    (
+        "index_status.html",
+        include_str!("../templates/index_status.html"),
+    ),
+    ("login.html", include_str!("../templates/login.html")),
+    (
+        "note_proposal_card.html",
+        include_str!("../templates/note_proposal_card.html"),
+    ),
+    ("print.html", include_str!("../templates/print.html")),
+    (
+        "proposal_card.html",
+        include_str!("../templates/proposal_card.html"),
+    ),
+    (
+        "sheet_pane.html",
+        include_str!("../templates/sheet_pane.html"),
+    ),
+];
+
+/// Collects the `"/…"` path literals of every `.route("…", …)` call in the
+/// router source (single- and multi-line forms).
+fn collect_route_literals(src: &str) -> Vec<String> {
+    let mut routes = Vec::new();
+    let mut rest = src;
+    while let Some(pos) = rest.find(".route(") {
+        rest = &rest[pos + ".route(".len()..];
+        let Some(open) = rest.find('"') else { break };
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('"') else { break };
+        routes.push(after[..close].to_string());
+        rest = &after[close + 1..];
+    }
+    routes
+}
+
+/// Normalizes a template target or a route pattern for comparison:
+/// askama interpolations (`{{ x }}`) and axum params (`{id}`) both become
+/// `{}`; query strings are stripped.
+fn normalize_target(raw: &str) -> String {
+    let path = raw.split('?').next().unwrap_or(raw).to_string();
+    let mut out = String::new();
+    let mut rest = path.as_str();
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        // Askama interpolation: {{ … }}; axum param: {name}.
+        if rest[open..].starts_with("{{") {
+            let Some(close) = rest[open + 2..].find("}}") else {
+                out.push('{');
+                rest = &rest[open + 1..];
+                continue;
+            };
+            out.push_str("{}");
+            rest = &rest[open + 2 + close + 2..];
+        } else {
+            let Some(close) = rest[open + 1..].find('}') else {
+                out.push('{');
+                rest = &rest[open + 1..];
+                continue;
+            };
+            out.push_str("{}");
+            rest = &rest[open + 1 + close + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn every_hx_control_target_is_a_registered_route() {
+    let router_src = include_str!("../src/routes/mod.rs");
+    let registered: Vec<String> = collect_route_literals(router_src)
+        .iter()
+        .map(|r| normalize_target(r))
+        .collect();
+    assert!(
+        !registered.is_empty(),
+        "no route literals found — router source moved?"
+    );
+    // Sanity: the dynamic patterns normalize correctly.
+    assert!(registered.contains(&"/chat/conversations/{}/proposals/{}/approve".to_string()));
+    assert!(registered.contains(&"/notes-proposals/{}/reject".to_string()));
+
+    for (name, src) in HX_TEMPLATES {
+        let mut rest = *src;
+        while let Some(pos) = rest.find("hx-") {
+            rest = &rest[pos..];
+            // Only the verb attributes carry route targets.
+            let verb = if rest.starts_with("hx-get=\"") {
+                "hx-get=\""
+            } else if rest.starts_with("hx-post=\"") {
+                "hx-post=\""
+            } else if rest.starts_with("hx-put=\"") {
+                "hx-put=\""
+            } else if rest.starts_with("hx-patch=\"") {
+                "hx-patch=\""
+            } else if rest.starts_with("hx-delete=\"") {
+                "hx-delete=\""
+            } else {
+                // Skip this (non-verb) attribute occurrence.
+                rest = &rest[3..];
+                continue;
+            };
+            let after = &rest[verb.len()..];
+            let Some(close) = after.find('"') else { break };
+            let target = &after[..close];
+            rest = &after[close + 1..];
+            if target == "{{ action }}" {
+                // Server-injected action (character_form): both possible
+                // actions must be registered routes.
+                for action in ["/characters", "/characters/{id}"] {
+                    let norm = normalize_target(action);
+                    assert!(
+                        registered.contains(&norm),
+                        "{name}: injected action {action} is not a registered route"
+                    );
+                }
+                continue;
+            }
+            let norm = normalize_target(target);
+            assert!(
+                registered.contains(&norm),
+                "{name}: hx target {target:?} matches no route registered in router()"
+            );
+        }
+    }
 }

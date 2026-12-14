@@ -38,10 +38,17 @@
                 <a class="btn" href="/characters/{{ active.id }}/print" target="_blank" rel="noopener" title="Print-friendly sheet">Print</a>
                 <a class="btn" href="/characters/{{ active.id }}/export.json" title="Download versioned JSON">JSON</a>
                 <a class="btn" href="/characters/{{ active.id }}/export.md" title="Download markdown">MD</a>
+                <button type="button" class="btn"
+                        hx-post="/characters/{{ active.id }}/mirror-note"
+                        hx-target="#mirror-slot" hx-swap="innerHTML"
+                        title="Mirror this sheet as a markdown page in the campaign space (a note-write proposal you approve)">
+                        Mirror to notes</button>
                 <button type="button" class="btn btn-danger" hx-post="/characters/{{ active.id }}/delete"
                         hx-swap="none" hx-confirm="Archive '{{ active.name }}'? This cannot be undone.">Archive</button>
             </div>
         </header>
+
+        <div id="mirror-slot" class="no-print"></div>
 
         <section class="sheet-section" aria-label="Abilities">
             <h3>Abilities</h3>
