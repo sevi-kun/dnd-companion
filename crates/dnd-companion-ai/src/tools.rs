@@ -2,6 +2,12 @@
 //!
 //! The set is closed: `search_rules`, `search_notes`, `read_note`,
 //! `write_note`, `propose_sheet_patch`. The loop dispatches on these names
+//!
+//! The `path` patterns mirror the ONE note-path jail
+//! (`dnd_companion_core::note_path`, finding #68): relative `*.md`,
+//! no leading `/`, no empty/`..`/`.` segment, 128 chars total. The
+//! pattern is the model's first line of defense; the validator is the
+//! enforcement.
 //! only — an unknown tool name is a non-fatal tool error fed back to the
 //! model. Every tool's inputs and results are size-capped by the loop
 //! (see `tool_loop`), and every parameter schema below is the contract the
@@ -74,7 +80,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._/-]{1,128}\\.md$" }
+                    "path": { "type": "string", "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)\\.(?:/|$))[A-Za-z0-9._/-]{1,125}\\.md$" }
                 },
                 "required": ["path"]
             }),
@@ -89,7 +95,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._/-]{1,128}\\.md$" },
+                    "path": { "type": "string", "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)\\.(?:/|$))[A-Za-z0-9._/-]{1,125}\\.md$" },
                     "content": { "type": "string", "description": "Markdown content (max 16384 chars)" }
                 },
                 "required": ["path", "content"]

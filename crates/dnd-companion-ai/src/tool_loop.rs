@@ -30,6 +30,7 @@ use crate::ports::{NoteExcerpt, NoteWriteProposal, NotesAccess, RulesSearch, Too
 use crate::prompt;
 use crate::propose::parse_patch_proposal;
 use crate::tools::{ToolNames, tool_defs};
+use dnd_companion_core::note_path::validate_note_path;
 
 /// Hard cap on tool-call iterations per turn.
 pub const MAX_ITERATIONS: usize = 8;
@@ -418,7 +419,7 @@ async fn execute_tool(
                         }
                     })?;
                     let exc: NoteExcerpt =
-                        tokio::time::timeout(TOOL_TIMEOUT, exec.notes.read_note(&path))
+                        tokio::time::timeout(TOOL_TIMEOUT, exec.notes.read_note(path))
                             .await
                             .map_err(|_| ToolError::TimedOut { tool: tool.into() })??;
                     Ok((
@@ -463,14 +464,17 @@ async fn execute_tool(
                     // read failure (including unconfigured notes) fails the
                     // tool call non-fatally so no proposal is ever recorded
                     // against a stack we could not even read.
-                    let base_content: Option<String> =
-                        match tokio::time::timeout(TOOL_TIMEOUT, exec.notes.read_note(&path)).await
-                        {
-                            Err(_) => return Err(ToolError::TimedOut { tool: tool.into() }),
-                            Ok(Err(ToolError::NotFound { .. })) => None,
-                            Ok(Err(e)) => return Err(e),
-                            Ok(Ok(exc)) => Some(exc.content),
-                        };
+                    let base_content: Option<String> = match tokio::time::timeout(
+                        TOOL_TIMEOUT,
+                        exec.notes.read_note(path),
+                    )
+                    .await
+                    {
+                        Err(_) => return Err(ToolError::TimedOut { tool: tool.into() }),
+                        Ok(Err(ToolError::NotFound { .. })) => None,
+                        Ok(Err(e)) => return Err(e),
+                        Ok(Ok(exc)) => Some(exc.content),
+                    };
                     let proposal = NoteWriteProposal {
                         path: path.to_string(),
                         base_content,
@@ -479,7 +483,7 @@ async fn execute_tool(
                     let text = format!(
                         "note write proposal recorded for {} — shown to the user for approval; \
                      nothing is written to the space until the user approves it",
-                        prompt::truncate(&path, 128)
+                        prompt::truncate(path, 128)
                     );
                     Ok((text, None, Some(proposal)))
                 }
@@ -531,32 +535,6 @@ async fn execute_tool(
                 detail: msg,
             }
         }
-    }
-}
-
-/// Validates a note path the model sent: relative `*.md` path of
-/// `[A-Za-z0-9._/-]` chars, no leading `/`, no empty segment, no `..`
-/// segment (CWE-22 — note paths must stay inside the space; review #54).
-fn validate_note_path(path: &str) -> Result<String, String> {
-    // Relative path only: no leading '/', no empty segment ('//' or a
-    // trailing '/'), no '..' segment — the M5 silverbullet-mcp client will
-    // prefix the space root onto this, so it must stay inside the space
-    // (CWE-22, review #54).
-    let segments: Vec<&str> = path.split('/').collect();
-    let ok = !path.is_empty()
-        && path.len() <= 129
-        && path.ends_with(".md")
-        && !path.starts_with('/')
-        && path
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
-        && segments.iter().all(|seg| !seg.is_empty() && *seg != "..");
-    if ok {
-        Ok(path.to_string())
-    } else {
-        Err(format!(
-            "path must be a relative .md path of [A-Za-z0-9._-] segments (1-128 chars, no leading '/', no empty segment, no '..') — got {path:?}"
-        ))
     }
 }
 

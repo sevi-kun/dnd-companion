@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::error::NotesError;
 use crate::mcp::McpClient;
-use crate::path;
+use dnd_companion_core::note_path::validate_note_path as core_validate_note_path;
 
 /// How much of one note `read_note` fetches (chars). The tool loop truncates
 /// what reaches the model further (CWE-400).
@@ -134,7 +134,7 @@ impl<M: McpClient> NotesAccess for McpNotes<M> {
     }
 
     fn read_note(&self, note_path: &str) -> BoxFuture<'_, Result<NoteExcerpt, ToolError>> {
-        let note_path = match path::validate_note_path(note_path) {
+        let note_path = match core_validate_note_path(note_path) {
             Ok(p) => p.to_string(),
             Err(message) => {
                 return Box::pin(async {

@@ -10,6 +10,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+dnd-companion-core = { path = "../dnd-companion-core", version = "0.1.0" }
 # The AI tool loop's `NotesAccess` port lives in dnd-companion-ai (ADR-006);
 # this crate implements it over silverbullet-mcp (M5). Recorded in
 # docs/SESSIONS/M4.md.
