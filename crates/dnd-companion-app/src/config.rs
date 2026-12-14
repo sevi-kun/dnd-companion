@@ -7,6 +7,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use dnd_companion_core::Ruleset;
+use dnd_companion_index::SourceProvider;
 use url::Url;
 
 /// Raw parsed env-var name prefixes used by the loader.
@@ -27,6 +29,9 @@ const ENV_DOCS_2014_URL: &str = "DND_DOCS_2014_URL";
 const ENV_DOCS_2024_URL: &str = "DND_DOCS_2024_URL";
 const ENV_RULES_SOURCES_2014: &str = "DND_RULES_SOURCES_2014";
 const ENV_RULES_SOURCES_2024: &str = "DND_RULES_SOURCES_2024";
+/// Extra source providers (`path|ruleset|tag;path|ruleset|tag…`) — the
+/// ADR-007 homebrew seam (M6 adds drop folders through this key alone).
+const ENV_RULES_SOURCES_EXTRA: &str = "DND_RULES_SOURCES_EXTRA";
 
 /// Configuration for the (future, M4) Ollama connection. Parsed and
 /// validated from M1 on so deployment errors surface early; nothing calls
@@ -52,12 +57,13 @@ pub struct NotesConfig {
     pub silverbullet_mcp_token: Option<String>,
 }
 
-/// Rules-index source directories (M3); validated now so a bad deployment
-/// fails at startup instead of at first re-index.
+/// Rules-index source providers (ADR-007, M3): a configured list of
+/// directory + ruleset + source tag. The two canonical 5e.tools
+/// providers come from their dedicated keys; extra providers (the
+/// homebrew seam) come from `DND_RULES_SOURCES_EXTRA`.
 #[derive(Debug, Clone)]
 pub struct RulesSources {
-    pub docs_2014_dir: PathBuf,
-    pub docs_2024_dir: PathBuf,
+    pub providers: Vec<SourceProvider>,
 }
 
 /// Upstreams for the same-origin docs proxy (ADR-002): one static server
@@ -143,8 +149,7 @@ impl Config {
         };
 
         let rules_sources = RulesSources {
-            docs_2014_dir: PathBuf::from(env_or(ENV_RULES_SOURCES_2014, "/srv/5etools-2014")),
-            docs_2024_dir: PathBuf::from(env_or(ENV_RULES_SOURCES_2024, "/srv/5etools-2024")),
+            providers: rules_providers_from_env()?,
         };
 
         let docs = DocsConfig {
@@ -184,6 +189,38 @@ fn env_or(key: &str, default: &str) -> String {
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| default.to_string())
+}
+
+/// Builds the source-provider list (ADR-007): the two canonical 5e.tools
+/// providers (one per edition, from their dedicated keys) plus any
+/// `path|ruleset|tag` specs in `DND_RULES_SOURCES_EXTRA` (the homebrew
+/// seam). Provider directories need not exist at startup — a re-index
+/// reports them — but tag/directory validation fails fast here.
+fn rules_providers_from_env() -> Result<Vec<SourceProvider>> {
+    let mut providers = vec![
+        SourceProvider::new(
+            env_or(ENV_RULES_SOURCES_2014, "/srv/5etools-2014"),
+            Ruleset::V2014,
+            "5etools-2014",
+        )?,
+        SourceProvider::new(
+            env_or(ENV_RULES_SOURCES_2024, "/srv/5etools-2024"),
+            Ruleset::V2024,
+            "5etools-2024",
+        )?,
+    ];
+    let extra = env_or(ENV_RULES_SOURCES_EXTRA, "");
+    for spec in extra.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let parts: Vec<&str> = spec.split('|').map(str::trim).collect();
+        if parts.len() != 3 {
+            bail!("{ENV_RULES_SOURCES_EXTRA} entries must be path|ruleset|tag (got {spec:?})");
+        }
+        let ruleset = Ruleset::parse(parts[1])
+            .with_context(|| format!("{ENV_RULES_SOURCES_EXTRA}: ruleset must be 2014 or 2024"))?;
+        providers.push(SourceProvider::new(parts[0], ruleset, parts[2])?);
+    }
+    dnd_companion_index::provider::validate_providers(&providers)?;
+    Ok(providers)
 }
 
 fn non_empty_opt(v: Option<String>) -> Option<String> {
