@@ -23,7 +23,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::{Extension, Form};
-use dnd_companion_core::importexport::{self, ImportError};
+use dnd_companion_core::importexport;
 use dnd_companion_core::patch::{self, FieldPatch, PatchOp};
 use dnd_companion_core::{Ruleset, Sheet};
 use serde::Deserialize;
@@ -917,51 +917,54 @@ pub async fn import_form(
 
 /// Validates the payload + resolves the target; shared by preview and commit
 /// (the commit re-validates from scratch — the preview is never trusted).
+/// Why an import preview/commit was rejected.
+enum ImportReject {
+    /// Validation/schema errors — answered as 400 with the messages.
+    Errors(Vec<String>),
+    /// The target parses as an id but no owned row exists (foreign or
+    /// nonexistent) — answered 404 like every other cross-user path (review
+    /// #35; the message is identical for both, so no existence oracle).
+    NotFound,
+}
+
 async fn resolve_import(
     state: &AppState,
     user_id: i64,
     payload: &str,
     target: &str,
-) -> Result<
-    (
-        importexport::ImportOutcome,
-        Option<CharacterRow>,
-        Vec<String>,
-    ),
-    Vec<String>,
-> {
+) -> Result<(importexport::ImportOutcome, Option<CharacterRow>), ImportReject> {
     if payload.len() > importexport::MAX_IMPORT_BYTES {
-        return Err(vec![format!(
+        return Err(ImportReject::Errors(vec![format!(
             "payload exceeds the {}-byte limit",
             importexport::MAX_IMPORT_BYTES
-        )]);
+        )]));
     }
-    let outcome = importexport::validate_import(payload.as_bytes()).map_err(|e| match e {
-        ImportError::TooLarge => vec![e.to_string()],
-        other => vec![other.to_string()],
-    })?;
+    let outcome = importexport::validate_import(payload.as_bytes())
+        .map_err(|e| ImportReject::Errors(vec![e.to_string()]))?;
     let target_row = if target.is_empty() {
         None
     } else {
-        let id: i64 = target
-            .parse()
-            .map_err(|_| vec!["target must be a character id or empty".to_string()])?;
+        let id: i64 = target.parse().map_err(|_| {
+            ImportReject::Errors(vec!["target must be a character id or empty".to_string()])
+        })?;
         let row = characters::get_character(state.pool(), user_id, id)
             .await
-            .map_err(|e| vec![e.to_string()])?
-            .ok_or_else(|| vec!["target character not found".to_string()])?;
+            .map_err(|e| ImportReject::Errors(vec![e.to_string()]))?;
+        let Some(row) = row else {
+            return Err(ImportReject::NotFound);
+        };
         // Ruleset immutability: importing over an existing character requires
         // the same ruleset (spec §4.3).
         if row.ruleset != outcome.sheet.ruleset {
-            return Err(vec![format!(
+            return Err(ImportReject::Errors(vec![format!(
                 "ruleset mismatch: the target character is {} but the import is {} — a character's ruleset is immutable",
                 row.ruleset.as_str(),
                 outcome.sheet.ruleset.as_str()
-            )]);
+            )]));
         }
         Some(row)
     };
-    Ok((outcome, target_row, Vec::new()))
+    Ok((outcome, target_row))
 }
 
 /// `POST /characters/import/preview` — validate and render the preview diff.
@@ -971,7 +974,7 @@ pub async fn import_preview(
     Form(form): Form<ImportForm>,
 ) -> Response {
     match resolve_import(&state, user.user_id, &form.payload, &form.target).await {
-        Ok((outcome, target_row, _)) => {
+        Ok((outcome, target_row)) => {
             let old = match &target_row {
                 Some(row) => match row.sheet() {
                     Ok(s) => importexport::sheet_value(&s),
@@ -997,7 +1000,8 @@ pub async fn import_preview(
                 ruleset: outcome.sheet.ruleset.as_str().to_string(),
             })
         }
-        Err(errors) => {
+        Err(ImportReject::NotFound) => not_found(),
+        Err(ImportReject::Errors(errors)) => {
             let mut resp = templates::render(ImportPreviewTemplate {
                 csrf_token: user.csrf_token,
                 errors,
@@ -1025,7 +1029,7 @@ pub async fn import_commit(
     Form(form): Form<ImportForm>,
 ) -> Response {
     match resolve_import(&state, user.user_id, &form.payload, &form.target).await {
-        Ok((outcome, target_row, _)) => {
+        Ok((outcome, target_row)) => {
             let result = match target_row {
                 Some(row) => characters::update_character_sheet(
                     state.pool(),
@@ -1064,7 +1068,8 @@ pub async fn import_commit(
                 }
             }
         }
-        Err(errors) => {
+        Err(ImportReject::NotFound) => not_found(),
+        Err(ImportReject::Errors(errors)) => {
             let mut resp = templates::render(ImportPreviewTemplate {
                 csrf_token: user.csrf_token,
                 errors,

@@ -887,3 +887,160 @@ async fn corrupt_ruleset_row_surfaces_as_500_not_relabeled() {
         "dashboard list must error too"
     );
 }
+
+#[tokio::test]
+async fn cross_user_post_matrix_and_import_targets_answer_404() {
+    let app = test_app().await;
+    auth::create_user(&app.pool, "alice", STRONG_PASSWORD, "owner")
+        .await
+        .unwrap();
+    create_user(&app, "bob").await;
+    let (alice_cookie, alice_csrf) = login(&app, "alice").await;
+    let (bob_cookie, bob_csrf) = login(&app, "bob").await;
+    let id = create_character(&app, &alice_cookie, &alice_csrf, "AliceChar", "2024").await;
+
+    // Cross-user mutations (bob has a valid session + CSRF, so the 404 comes
+    // from ownership, not the CSRF gate): update, delete, activate, override,
+    // sync.
+    let posts: Vec<(String, String)> = vec![
+        (format!("/characters/{id}"), char_form("Hacked", "2024")),
+        (format!("/characters/{id}/delete"), String::new()),
+        (format!("/characters/{id}/activate"), String::new()),
+        (
+            format!("/characters/{id}/override"),
+            "path=armor_class&op=set&value=99".to_string(),
+        ),
+    ];
+    for (uri, form) in &posts {
+        let (status, _, _) = post_form(&app, uri, &bob_cookie, &bob_csrf, form).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "bob POST {uri} must 404");
+    }
+    let (status, _, _) = post_json(
+        &app,
+        &format!("/characters/{id}/sync"),
+        &bob_cookie,
+        &bob_csrf,
+        r#"{"base_revision":1,"patches":[]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "bob sync must 404");
+
+    // Alice's character is unchanged.
+    let (_, _, snap) = get(
+        &app,
+        &format!("/characters/{id}/sheet.json"),
+        &[("cookie", &alice_cookie)],
+    )
+    .await;
+    assert!(snap.contains("AliceChar"));
+    assert!(snap.contains("\"revision\":1"));
+
+    // Import preview/commit with a foreign or nonexistent target → 404
+    // (review #35: same not-found response as every other cross-user path).
+    let payload = String::from_utf8_lossy(
+        &request(
+            &app,
+            "GET",
+            &format!("/characters/{id}/export.json"),
+            &[("cookie", &alice_cookie)],
+            Body::empty(),
+        )
+        .await
+        .2,
+    )
+    .into_owned();
+    let encoded: String = payload
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b => format!("%{b:02X}"),
+        })
+        .collect();
+    for target in [id.to_string(), "999999".to_string()] {
+        for route in ["/characters/import/preview", "/characters/import/commit"] {
+            let (status, _, _) = post_form(
+                &app,
+                route,
+                &bob_cookie,
+                &bob_csrf,
+                &format!("payload={encoded}&target={target}"),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "bob import {route} target={target} must 404"
+            );
+        }
+    }
+    // Sanity: alice herself targeting her own character gets a 200 preview.
+    let (status, _, _) = post_form(
+        &app,
+        "/characters/import/preview",
+        &alice_cookie,
+        &alice_csrf,
+        &format!("payload={encoded}&target={id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sync_form_update_replays_a_whole_edit_form() {
+    let app = test_app().await;
+    auth::create_user(&app.pool, "meridia", STRONG_PASSWORD, "owner")
+        .await
+        .unwrap();
+    let (cookie, csrf) = login(&app, "meridia").await;
+    let id = create_character(&app, &cookie, &csrf, "FormReplay", "2024").await;
+
+    // The browser's offline whole-form queue posts one form:update patch whose
+    // value is field -> [values]; it must replay through parse_sheet_form.
+    let value = serde_json::json!({
+        "name": ["Renamed"],
+        "score_str": ["12"],
+        "score_dex": ["14"],
+        "score_con": ["12"],
+        "score_int": ["10"],
+        "score_wis": ["10"],
+        "score_cha": ["8"],
+        "class_ref": ["wizard|phb"],
+        "class_level": ["3"],
+        "class_subclass": [""],
+        "notes": ["replayed offline"],
+    });
+    let body = serde_json::json!({
+        "base_revision": 1,
+        "patches": [{ "path": "form:update", "op": "set", "value": value }],
+    });
+    let (status, _, resp) = post_json(
+        &app,
+        &format!("/characters/{id}/sync"),
+        &cookie,
+        &csrf,
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "form:update sync should apply: {resp}"
+    );
+    assert!(resp.contains("\"revision\":2"));
+
+    let (_, _, snap) = get(
+        &app,
+        &format!("/characters/{id}/sheet.json"),
+        &[("cookie", &cookie)],
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_str(&snap).unwrap();
+    assert_eq!(v["sheet"]["name"], "Renamed");
+    assert_eq!(v["sheet"]["abilities"]["str"]["score"], 12);
+    assert_eq!(v["sheet"]["notes"], "replayed offline");
+    assert_eq!(v["sheet"]["classes"][0]["ref"], "wizard|phb");
+    // ruleset preserved from the stored row (immutable)
+    assert_eq!(v["sheet"]["ruleset"], "2024");
+}
