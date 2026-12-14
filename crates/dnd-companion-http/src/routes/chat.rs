@@ -38,6 +38,7 @@ use dnd_companion_core::{Citation, Ruleset};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::characters::{self, CharacterRow};
@@ -441,7 +442,7 @@ pub async fn send_message(
                 "message": "The AI endpoint is offline — the rest of the app is unaffected. Retry when Ollama answers again."
             }),
         )));
-        return sse_response(rx);
+        return sse_response(UnboundedReceiverStream::new(rx));
     }
 
     let content: String = req.content.chars().take(MAX_STORED_MESSAGE_CHARS).collect();
@@ -450,7 +451,7 @@ pub async fn send_message(
             "error",
             &json!({"code": "empty", "message": "empty message"}),
         )));
-        return sse_response(rx);
+        return sse_response(UnboundedReceiverStream::new(rx));
     }
     let user_msg = match chat::append_message(&pool, id, "user", &content, None, None).await {
         Ok(m) => m,
@@ -514,7 +515,7 @@ pub async fn send_message(
     let conv_id = id;
     let user_id = user.user_id;
     let user_msg_id = user_msg.id;
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let exec = ToolExecutors {
             rules: &*rules,
             notes: &*notes,
@@ -633,7 +634,23 @@ pub async fn send_message(
         )));
     });
 
-    sse_response(rx)
+    // Abort the turn when the client disconnects (review #55): the SSE
+    // response body owns the stream below; dropping it (connection closed)
+    // drops the guard, which aborts the spawned task instead of letting
+    // it run to turn_timeout. On normal completion abort() is a no-op and
+    // persistence semantics are unchanged.
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let guard = AbortOnDrop(task);
+    let stream = UnboundedReceiverStream::new(rx).map(move |item| {
+        let _guard = &guard;
+        item
+    });
+    sse_response(stream)
 }
 
 fn sse_event(name: &str, data: &Value) -> Event {
@@ -642,8 +659,10 @@ fn sse_event(name: &str, data: &Value) -> Event {
     Event::default().event(name).data(data.to_string())
 }
 
-fn sse_response(rx: mpsc::UnboundedReceiver<Result<Event, Infallible>>) -> Response {
-    let stream = UnboundedReceiverStream::new(rx);
+fn sse_response<S>(stream: S) -> Response
+where
+    S: tokio_stream::Stream<Item = Result<Event, Infallible>> + Send + 'static,
+{
     Sse::new(stream)
         .keep_alive(
             KeepAlive::new()
