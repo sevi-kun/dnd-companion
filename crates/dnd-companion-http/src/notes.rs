@@ -21,6 +21,10 @@ pub enum NoteProposalSource {
     Chat,
     Journal,
     Mirror,
+    /// M6: the encounter/prep view's composed page.
+    Encounter,
+    /// M6: the chat "save this to notes" snippet command.
+    Snippet,
 }
 
 impl NoteProposalSource {
@@ -29,12 +33,16 @@ impl NoteProposalSource {
             NoteProposalSource::Chat => "chat",
             NoteProposalSource::Journal => "journal",
             NoteProposalSource::Mirror => "mirror",
+            NoteProposalSource::Encounter => "encounter",
+            NoteProposalSource::Snippet => "snippet",
         }
     }
     fn from_db(s: &str) -> Self {
         match s {
             "journal" => NoteProposalSource::Journal,
             "mirror" => NoteProposalSource::Mirror,
+            "encounter" => NoteProposalSource::Encounter,
+            "snippet" => NoteProposalSource::Snippet,
             _ => NoteProposalSource::Chat,
         }
     }
@@ -44,6 +52,8 @@ impl NoteProposalSource {
             NoteProposalSource::Chat => "AI note write",
             NoteProposalSource::Journal => "Journal this session",
             NoteProposalSource::Mirror => "Sheet mirror",
+            NoteProposalSource::Encounter => "Encounter page",
+            NoteProposalSource::Snippet => "Chat snippet",
         }
     }
 }

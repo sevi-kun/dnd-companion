@@ -351,6 +351,97 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()>
 // --- Query API -----------------------------------------------------------
 
 #[tokio::test]
+async fn search_typed_filters_entity_types() {
+    // The M6 typed query (pickers, encounter view): same FTS baseline,
+    // narrowed to a whitelist of entity types (#60, spec §12).
+    let (pool, _dir) = test_pool().await;
+    reindex(&pool, &fixture_providers(), false).await.unwrap();
+
+    // A query matching the fixture monster, narrowed to monsters.
+    let monster_only = store::search_typed(&pool, Ruleset::V2014, &["monster"], "aether", 20)
+        .await
+        .unwrap();
+    assert!(
+        monster_only.iter().all(|h| h.entity_type == "monster"),
+        "typed search must only return the requested types: {monster_only:?}"
+    );
+    assert!(!monster_only.is_empty(), "fixture monster must be findable");
+
+    // The same query across spell+monster still returns the monster…
+    let both = store::search_typed(&pool, Ruleset::V2014, &["spell", "monster"], "aether", 20)
+        .await
+        .unwrap();
+    assert!(both.iter().any(|h| h.entity_type == "monster"));
+    // …but narrowing it to spells excludes the monster (the filter is
+    // the point of the typed query).
+    let spells_only = store::search_typed(&pool, Ruleset::V2014, &["spell"], "aether", 20)
+        .await
+        .unwrap();
+    assert!(
+        spells_only.is_empty(),
+        "the monster must not leak through the spell filter: {spells_only:?}"
+    );
+    // And a spell query through the spell filter does find the spell.
+    let spell = store::search_typed(&pool, Ruleset::V2014, &["spell"], "zephyr", 20)
+        .await
+        .unwrap();
+    assert!(spell.iter().all(|h| h.entity_type == "spell") && !spell.is_empty());
+
+    // Ruleset scoping still applies (spec §4.3: a character is strictly
+    // one ruleset; the pickers are ruleset-scoped).
+    let wrong_ruleset = store::search_typed(&pool, Ruleset::V2024, &["monster"], "aether", 20)
+        .await
+        .unwrap();
+    assert!(
+        wrong_ruleset.is_empty(),
+        "2014-only fixture must not leak into 2024: {wrong_ruleset:?}"
+    );
+
+    // Sanitized-away queries (FTS5 operators) return empty, not an error.
+    let op_query = store::search_typed(&pool, Ruleset::V2014, &["spell"], "NOT NEAR", 20)
+        .await
+        .unwrap();
+    assert!(op_query.is_empty());
+}
+
+#[tokio::test]
+async fn search_typed_rejects_unknown_or_empty_types() {
+    let (pool, _dir) = test_pool().await;
+    reindex(&pool, &fixture_providers(), false).await.unwrap();
+
+    // Unknown type: a loud error, never a silent empty result.
+    let err = store::search_typed(&pool, Ruleset::V2014, &["drop table"], "x", 5).await;
+    assert!(err.is_err());
+    // Empty and over-long type lists are rejected too.
+    assert!(
+        store::search_typed(&pool, Ruleset::V2014, &[], "x", 5)
+            .await
+            .is_err()
+    );
+    let many: Vec<&str> = entity::known_entity_types();
+    assert!(
+        many.len() > 16,
+        "the known-type list itself is fine, but a filter of >16 entries must be rejected"
+    );
+    // Build a >16 list by repeating a known type (validation happens
+    // after the length check, so this must fail on length first).
+    let mut over: Vec<&str> = Vec::new();
+    for _ in 0..17 {
+        over.push("spell");
+    }
+    assert!(
+        store::search_typed(&pool, Ruleset::V2014, &over, "x", 5)
+            .await
+            .is_err()
+    );
+    // Sanity: every known type is accepted by the whitelist.
+    for t in entity::known_entity_types() {
+        let res = store::search_typed(&pool, Ruleset::V2014, &[t], "aether", 5).await;
+        assert!(res.is_ok(), "known type {t} must be accepted");
+    }
+}
+
+#[tokio::test]
 async fn get_by_ref_resolves_the_ruleref_identity() {
     let (pool, _dir) = test_pool().await;
     let providers = fixture_providers();
