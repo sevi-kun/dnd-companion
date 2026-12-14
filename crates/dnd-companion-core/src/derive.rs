@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use crate::ruleref::RuleRef;
 use crate::ruleset::Ruleset;
-use crate::sheet::{Ability, Proficiency, Sheet, Skill};
+use crate::sheet::{Ability, ClassEntry, Proficiency, Sheet, Skill};
 
 /// `floor((score - 10) / 2)` — identical in both editions.
 pub fn ability_modifier(score: u8) -> i32 {
@@ -233,18 +233,67 @@ pub fn derive(sheet: &Sheet) -> Derived {
     let str = scores[Ability::Str.index()];
 
     // Spellcasting: 8 + PB + the best casting ability modifier among known
-    // casting classes (formula identical in both editions).
+    // casting classes (formula identical in both editions). RAW, the DC is
+    // per class/spell; as a single displayed stat we show the highest.
     let mut best_casting_mod: Option<i32> = None;
+    // Slot tables. A single spellcasting class uses its own PHB class table
+    // ([`class_slots`], which for half casters is ceil(level/2), 2014 gated
+    // below level 2). With TWO OR MORE non-Pact spellcasting classes, the
+    // multiclass rule applies instead: combine caster levels (full casters
+    // contribute all levels; half casters per the multiclass rounding rule —
+    // 2014 floor, 2024 ceil, see [`multiclass_half_level`]) and look the
+    // shared table up ONCE. Pact classes are never combined; their pact
+    // slots are tracked separately and summed on top in both cases.
     let mut slots = [0u32; 9];
+    let mut pact = [0u32; 9];
+    let mut caster_entries: Vec<&ClassEntry> = Vec::new();
     for entry in &sheet.classes {
-        if let Some(ability) = class_info(&entry.class).and_then(|i| i.casting_ability) {
+        let Some(info) = class_info(&entry.class) else {
+            continue;
+        };
+        if let Some(ability) = info.casting_ability {
             let m = mods[ability.index()];
             best_casting_mod = Some(best_casting_mod.map_or(m, |b: i32| b.max(m)));
         }
-        let class_slots = class_slots(sheet.ruleset, &entry.class, entry.level);
-        for (i, s) in class_slots.iter().enumerate() {
-            slots[i] += s;
+        match info.kind {
+            CasterKind::None => {}
+            CasterKind::Pact => {
+                let ps = class_slots(sheet.ruleset, &entry.class, entry.level);
+                for (i, sl) in ps.iter().enumerate() {
+                    pact[i] += sl;
+                }
+            }
+            CasterKind::Full | CasterKind::Half => caster_entries.push(entry),
         }
+    }
+    if caster_entries.len() <= 1 {
+        // Single (or no) spellcasting class: its own class table.
+        if let Some(entry) = caster_entries.first() {
+            slots = class_slots(sheet.ruleset, &entry.class, entry.level);
+        }
+    } else {
+        // Multiclass: combine caster levels, one shared-table lookup.
+        let mut combined: u32 = 0;
+        for entry in &caster_entries {
+            let info = class_info(&entry.class).unwrap_or(ClassInfo {
+                casting_ability: None,
+                kind: CasterKind::None,
+            });
+            match info.kind {
+                CasterKind::Full => combined += entry.level as u32,
+                CasterKind::Half => {
+                    combined += multiclass_half_level(sheet.ruleset, entry.level) as u32
+                }
+                _ => {}
+            }
+        }
+        if combined > 0 {
+            let idx = (combined.min(crate::sheet::MAX_LEVEL as u32) - 1) as usize;
+            slots = FULL_CASTER_SLOTS[idx.min(19)];
+        }
+    }
+    for (i, sl) in pact.iter().enumerate() {
+        slots[i] += sl;
     }
     let spell_save_dc = best_casting_mod.map(|m| 8 + pb + m);
     let spell_attack_bonus = best_casting_mod.map(|m| pb + m);
@@ -572,7 +621,9 @@ mod tests {
     }
 
     #[test]
-    fn multiclass_slots_sum() {
+    fn multiclass_slots_combined_not_summed() {
+        // RAW multiclass rule: wizard 3 + sorcerer 3 -> combined caster
+        // level 6 -> shared table row 6 = [4, 3, 3] (NOT 8/4/0).
         let mut s = Sheet::empty(Ruleset::V2024, "M");
         s.classes.push(ClassEntry {
             class: RuleRef::parse("wizard|phb").unwrap(),
@@ -585,9 +636,68 @@ mod tests {
             subclass: None,
         });
         let d = derive(&s);
-        assert_eq!(d.spell_slots[0], 4 + 4);
-        assert_eq!(d.spell_slots[1], 2 + 2);
+        assert_eq!(d.spell_slots, [4, 3, 3, 0, 0, 0, 0, 0, 0]);
         assert_eq!(d.total_level, 6);
         assert_eq!(d.proficiency_bonus, 3);
+    }
+
+    #[test]
+    fn multiclass_half_caster_mix_per_edition() {
+        // 2014: paladin 5 contributes floor(5/2)=2, wizard 5 contributes 5
+        // -> combined 7 -> [4, 3, 3, 1].
+        let mut s14 = Sheet::empty(Ruleset::V2014, "A");
+        s14.classes.push(ClassEntry {
+            class: RuleRef::parse("paladin|phb").unwrap(),
+            level: 5,
+            subclass: None,
+        });
+        s14.classes.push(ClassEntry {
+            class: RuleRef::parse("wizard|phb").unwrap(),
+            level: 5,
+            subclass: None,
+        });
+        assert_eq!(
+            derive(&s14).spell_slots,
+            [4, 3, 3, 1, 0, 0, 0, 0, 0],
+            "2014 paladin 5 / wizard 5"
+        );
+        // 2024: paladin 5 contributes ceil(5/2)=3, wizard 5 -> combined 8
+        // -> [4, 3, 3, 2].
+        let mut s24 = Sheet::empty(Ruleset::V2024, "B");
+        s24.classes.push(ClassEntry {
+            class: RuleRef::parse("paladin|phb").unwrap(),
+            level: 5,
+            subclass: None,
+        });
+        s24.classes.push(ClassEntry {
+            class: RuleRef::parse("wizard|phb").unwrap(),
+            level: 5,
+            subclass: None,
+        });
+        assert_eq!(
+            derive(&s24).spell_slots,
+            [4, 3, 3, 2, 0, 0, 0, 0, 0],
+            "2024 paladin 5 / wizard 5"
+        );
+    }
+
+    #[test]
+    fn pact_slots_stay_separate_in_multiclass() {
+        // warlock 3 + wizard 3 (2024): combined caster level 3 -> [4, 2];
+        // pact magic adds warlock 3 -> 2 x 2nd-level on top -> [4, 4].
+        let mut s = Sheet::empty(Ruleset::V2024, "W");
+        s.classes.push(ClassEntry {
+            class: RuleRef::parse("warlock|phb").unwrap(),
+            level: 3,
+            subclass: None,
+        });
+        s.classes.push(ClassEntry {
+            class: RuleRef::parse("wizard|phb").unwrap(),
+            level: 3,
+            subclass: None,
+        });
+        let d = derive(&s);
+        assert_eq!(d.spell_slots, [4, 4, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(d.total_level, 6);
     }
 }

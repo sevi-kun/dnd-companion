@@ -181,7 +181,9 @@ pub fn build_view(id: i64, revision: i64, sheet: &Sheet) -> Result<SheetView, an
         ),
         stat_cell(
             "spell_save_dc",
-            "Spell save DC",
+            // RAW the DC is per class/spell; as one displayed stat we show
+            // the highest (review finding #28) — per-class cells are M4+.
+            "Spell save DC (highest)",
             d.spell_save_dc.map(|v| v.to_string()),
             sheet,
         ),
