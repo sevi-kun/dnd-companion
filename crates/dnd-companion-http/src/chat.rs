@@ -242,6 +242,28 @@ pub async fn append_message(
     })
 }
 
+/// Deletes one message of a user-owned conversation (used to roll back the
+/// just-persisted user row when the LLM turn hard-fails before any assistant
+/// message exists — review #51: no orphan rows). Returns rows affected.
+pub async fn delete_message(
+    pool: &sqlx::SqlitePool,
+    conversation_id: i64,
+    message_id: i64,
+    user_id: i64,
+) -> anyhow::Result<u64> {
+    let res = sqlx::query(
+        "DELETE FROM chat_messages WHERE id = ? AND conversation_id = ?
+         AND EXISTS (SELECT 1 FROM chat_conversations c
+                     WHERE c.id = chat_messages.conversation_id AND c.user_id = ?)",
+    )
+    .bind(message_id)
+    .bind(conversation_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
 /// Searches the user's chat history (LIKE baseline; `%`/`_`/`\` in the
 /// query are escaped so the pattern is literal). Scoped by user via the
 /// conversation join. `limit` is server-capped.
