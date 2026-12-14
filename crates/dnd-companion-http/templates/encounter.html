@@ -73,35 +73,5 @@
 
         <div id="encounter-proposal-slot" class="encounter-proposal-slot"></div>
     </main>
-
-    <script>
-        // Wire the manual "add by ref" input into the same collected list
-        // (manual entry stays first-class — the picker is an accelerator).
-        // Inline and tiny; everything renders via DOM APIs.
-        document.addEventListener("DOMContentLoaded", function () {
-            var input = document.getElementById("encounter-manual-ref");
-            if (!input) return;
-            var add = function () {
-                var raw = (input.value || "").trim();
-                if (!raw) return;
-                var parts = raw.split("|");
-                if (parts.length !== 2 || !parts[0] || !parts[1]) {
-                    input.setCustomValidity("a ref is name|source");
-                    input.reportValidity();
-                    return;
-                }
-                input.setCustomValidity("");
-                input.value = "";
-                document.dispatchEvent(new CustomEvent("dnd-picker:add", {
-                    detail: { ref: raw, name: parts[0], source: parts[1], entityType: "manual" },
-                    bubbles: true
-                }));
-            };
-            input.addEventListener("keydown", function (e) {
-                if (e.key === "Enter") { e.preventDefault(); add(); }
-            });
-            input.addEventListener("change", add);
-        });
-    </script>
 </body>
 </html>

@@ -493,6 +493,8 @@
         if (panel && drag) {
             drag.addEventListener("pointerdown", (e) => {
                 if (e.target.closest("button,select,input,a")) return;
+                // Docked mode (#61) is a side panel — no floating drag.
+                if (panel.classList.contains("docked")) return;
                 const rect = panel.getBoundingClientRect();
                 const ox = e.clientX - rect.left;
                 const oy = e.clientY - rect.top;
