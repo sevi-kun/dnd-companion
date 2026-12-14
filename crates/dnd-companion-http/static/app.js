@@ -6,7 +6,8 @@
 //   - docs edition toggle (2014/2024) with per-edition last-URL restore;
 //     defaults to the active character's ruleset (spec §4.3) unless the
 //     user has manually pinned an edition
-//   - docs quick-search: hash deep-links (name|source); index-backed search arrives in M3
+//   - docs quick-search (M3): FTS5 search over the rules index; jumps the
+//     docs iframe to the true 5e.tools hash deep link (name_source form)
 //   - service-worker registration (ADR-005)
 //   - M2 offline foundation (ADR-005): the last-loaded sheet snapshot and the
 //     field-level edit queue live in IndexedDB; queued edits sync against the
@@ -156,36 +157,88 @@
         });
     }
 
-    // --- Docs quick-search (M1: hash deep-links; FTS5 search arrives M3) ----
+    // --- Docs quick-search (M3: FTS5 over the rules index) -----------------
+    //
+    // The input goes to GET /rules/search?q=…&ruleset=<edition>, which runs
+    // SQLite FTS5 fully offline (spec §5.3) and answers with the true
+    // 5e.tools deep links (hashPath, e.g. spells.html#fireball_phb —
+    // the site's encodeArrayForHash form). Enter/click jumps the docs
+    // iframe to the top hit; the remaining hits are shown as buttons.
+    // A direct "page.html#name|source" / "name|source" input still works
+    // as a fallback (re-encoded the same way the index encodes hashes),
+    // covering entities the index has not seen yet.
+    //
+    // Offline state (spec §7.1): a failed fetch shows an explicit hint
+    // instead of silently failing.
 
-    // Accepts "page.html#name|source" or bare "name|source" (default page:
-    // spells.html — the most common lookup; the M3 rules index resolves any
-    // entity to its true page). The path is validated so the value can never
-    // navigate the iframe outside the docs proxy.
-    function quickSearch() {
+    function docsJump(hashPath) {
+        // hashPath comes from our own search endpoint (or is built here
+        // from validated parts); it is a relative docs-proxy path with a
+        // fragment, never an external URL.
+        if (!state.docs.open) setPanel("docs", true);
+        const ed = currentEdition();
+        $("docs-frame").src = "/docs/" + ed + "/" + hashPath;
+    }
+
+    // Mirrors the index's hash encoding (UrlUtil.encodeForHash):
+    // percent-encoded lowercase parts joined by "_", so a raw name|source
+    // fallback resolves on the current 5e.tools.
+    function encodeForHash(s) {
+        return encodeURIComponent(s.toLowerCase()).toLowerCase();
+    }
+
+    async function quickSearch() {
         const input = $("docs-search");
         const hint = $("docs-hint");
         const value = (input.value || "").trim();
         if (!value) {
-            hint.textContent = "Enter name|source (e.g. fireball|phb).";
+            hint.textContent = "Search the rules index (e.g. fireball).";
             return;
         }
-        let page = "spells.html";
-        let hash = value;
-        const match = value.match(/^([a-z0-9_-]+\.html)#(.+)$/i);
-        if (match) {
-            page = match[1].toLowerCase();
-            hash = match[2];
-        }
-        if (!/^[^/#?]+(\|[^/#?]+)?$/.test(hash)) {
-            hint.textContent = "Use the form name|source (e.g. fireball|phb) or page.html#name|source.";
-            return;
-        }
-        if (!state.docs.open) setPanel("docs", true);
         const ed = currentEdition();
-        const url = "/docs/" + ed + "/" + page + "#" + hash;
-        $("docs-frame").src = encodeURI(url);
-        hint.textContent = "Jumped to " + page + "#" + hash + ". Full search arrives with the rules index (M3).";
+        let hits = [];
+        try {
+            const params = new URLSearchParams({ q: value, ruleset: ed });
+            const response = await fetch("/rules/search?" + params.toString(), {
+                headers: { "Accept": "application/json" },
+            });
+            if (!response.ok) throw new Error("search failed: " + response.status);
+            hits = await response.json();
+        } catch (err) {
+            hint.textContent = "Docs search is unavailable (offline or server down).";
+            return;
+        }
+        if (hits.length > 0) {
+            docsJump(hits[0].hashPath);
+            const extra = hits.slice(1, 6);
+            hint.textContent = "";
+            hint.append(document.createTextNode(hits.length === 1
+                ? "1 match: " + hits[0].name
+                : hits.length + " matches: " + hits[0].name));
+            for (const hit of extra) {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "search-hit";
+                btn.textContent = hit.name + " (" + hit.entityType + " · " + hit.source + ")";
+                btn.addEventListener("click", () => docsJump(hit.hashPath));
+                hint.append(document.createTextNode(" "), btn);
+            }
+            return;
+        }
+        // No index hit: fall back to a direct name|source (or
+        // page.html#name|source) deep link, encoded like the index does.
+        const direct = value.match(/^([a-z0-9_-]+\.html)#(.+)$/i);
+        const ref = direct ? direct[2] : value;
+        const parts = ref.split("|");
+        if (parts.length === 2 && parts[0] && parts[1] &&
+            !/[\/?#]/.test(parts[0]) && !/[\/?#]/.test(parts[1])) {
+            const page = direct ? direct[1].toLowerCase() : "spells.html";
+            const hash = encodeForHash(parts[0]) + "_" + encodeForHash(parts[1]);
+            docsJump(page + "#" + hash);
+            hint.textContent = "No index match; jumped to " + page + "#" + hash + ".";
+            return;
+        }
+        hint.textContent = "No results for “" + value + "”.";
     }
 
     // --- Offline foundation (ADR-005, M2) ------------------------------------

@@ -1,0 +1,18 @@
+{
+	"condition": [
+		{
+			"name": "Encased",
+			"source": "T24",
+			"entries": [
+				"An encased creature's speed is halved, and it cannot take the {@action Dash|T24} action."
+			]
+		}
+	],
+	"status": [
+		{
+			"name": "Luminous",
+			"source": "T24",
+			"entries": ["A luminous creature sheds bright light in a 10-foot radius."]
+		}
+	]
+}

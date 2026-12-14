@@ -106,8 +106,18 @@ if [ -x "$(command -v curl)" ]; then
     log "app /healthz OK"
 fi
 
-# --- 6. Re-index trigger (rules index) ---------------------------------------
-# M3: after updating the 5e.tools clones the rules index needs a re-index.
-# The re-index command/endpoint lands with M3; update.sh will call it here.
+# --- 6. Re-index the rules index (M3) ----------------------------------------
+# The rules index reads the 5e.tools clones through the source-provider
+# list (in-container mounts; see deploy/.env.example). Re-index is
+# idempotent: an unchanged content fingerprint is a no-op, so this is
+# safe after every update. Fixed argv only — no shell interpolation of
+# user-controlled data (CWE-78).
+log "re-indexing the rules index"
+if $PODMAN container exists dnd-companion 2>/dev/null; then
+    $PODMAN exec dnd-companion dnd-companion reindex \
+        || { log "ERROR: rules re-index failed (previous index remains intact)"; exit 1; }
+else
+    log "NOTE: dnd-companion container not found; run 'dnd-companion reindex' manually"
+fi
 
 log "update complete; rollback evidence in $DEPLOY_ROOT/rollback/"

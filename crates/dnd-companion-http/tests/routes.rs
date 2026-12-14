@@ -15,7 +15,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode};
 use dnd_companion_http::auth::{self, LoginRateLimiter};
-use dnd_companion_http::state::{AppState, HttpSettings};
+use dnd_companion_http::state::{AppState, HttpSettings, IndexSettings};
 use dnd_companion_http::{CSRF_HEADER, LOGIN_CSRF_COOKIE, SESSION_COOKIE, router};
 use tower::ServiceExt;
 use url::Url;
@@ -57,7 +57,13 @@ async fn test_app_with(settings: HttpSettings) -> TestApp {
         .run(&pool)
         .await
         .expect("migrations");
-    let state = AppState::new(pool.clone(), settings, LoginRateLimiter::new()).unwrap();
+    let state = AppState::new(
+        pool.clone(),
+        settings,
+        LoginRateLimiter::new(),
+        IndexSettings::empty(),
+    )
+    .unwrap();
     TestApp {
         app: router(state),
         _dir: dir,

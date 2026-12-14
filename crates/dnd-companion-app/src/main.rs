@@ -6,6 +6,7 @@
 //!   dnd-companion [serve]          start the HTTP server (default)
 //!   dnd-companion create-owner NAME   create the first owner (password on stdin)
 //!   dnd-companion create-user NAME [--role friend|owner]
+//!   dnd-companion reindex          rebuild the rules index from the source providers
 //!   dnd-companion healthcheck      GET /healthz on the bound port (exit 0/1)
 
 mod config;
@@ -14,7 +15,7 @@ mod db;
 use anyhow::{Context, Result, bail};
 use config::Config;
 use dnd_companion_http::auth::{self, LoginRateLimiter};
-use dnd_companion_http::state::{AppState, HttpSettings};
+use dnd_companion_http::state::{AppState, HttpSettings, IndexSettings};
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -25,6 +26,7 @@ fn main() -> Result<()> {
         None | Some("serve") => runtime.block_on(serve()),
         Some("create-owner") => runtime.block_on(create_account(&args[1..], "owner")),
         Some("create-user") => runtime.block_on(create_account(&args[1..], "")),
+        Some("reindex") => runtime.block_on(reindex(&args[1..])),
         Some("healthcheck") => runtime.block_on(healthcheck()),
         Some("help") | Some("--help") | Some("-h") => {
             print_usage();
@@ -42,6 +44,8 @@ fn print_usage() {
     println!("  serve                 start the HTTP server (default)");
     println!("  create-owner NAME     create the first owner (password on stdin)");
     println!("  create-user NAME [--role friend|owner]  invite a user");
+    println!("  reindex [--force]     rebuild the rules index (run after updating 5e.tools;");
+    println!("                        --force rebuilds even when the content fingerprint matches)");
     println!("  healthcheck           probe GET /healthz and exit 0/1");
 }
 
@@ -65,8 +69,13 @@ async fn serve() -> Result<()> {
         silverbullet_mcp = %cfg.notes.silverbullet_mcp_url,
         docs_2014 = %cfg.docs.url_2014,
         docs_2024 = %cfg.docs.url_2024,
-        rules_2014_dir = %cfg.rules_sources.docs_2014_dir.display(),
-        rules_2024_dir = %cfg.rules_sources.docs_2024_dir.display(),
+        providers = cfg
+            .rules_sources
+            .providers
+            .iter()
+            .map(|p| format!("{}={}({})", p.tag, p.ruleset, p.dir.display()))
+            .collect::<Vec<_>>()
+            .join(", "),
         data_dir = %cfg.data_dir.display(),
         sb_token_set = cfg.notes.silverbullet_auth_token.is_some(),
         sb_mcp_token_set = cfg.notes.silverbullet_mcp_token.is_some(),
@@ -90,7 +99,11 @@ async fn serve() -> Result<()> {
         docs_2024_url: cfg.docs.url_2024.clone(),
         notes_url: cfg.notes.silverbullet_url.clone(),
     };
-    let state = AppState::new(pool, settings, LoginRateLimiter::new())?;
+    let index = IndexSettings {
+        providers: cfg.rules_sources.providers.clone(),
+        embeddings_enabled: cfg.llm.embeddings_enabled,
+    };
+    let state = AppState::new(pool, settings, LoginRateLimiter::new(), index)?;
     let app = dnd_companion_http::router(state);
 
     let listener = tokio::net::TcpListener::bind(cfg.http_addr)
@@ -207,6 +220,46 @@ fn read_line_stdin() -> Result<String> {
         .context("could not read from stdin")?;
     eprintln!();
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// Rebuilds the rules index from the configured source providers
+/// (spec §5.3): the manual re-index command run after updating the
+/// 5e.tools clones (`deploy/update.sh` drives it). Idempotent — an
+/// unchanged content fingerprint is a reported no-op. `--force` skips
+/// that detection (the escape hatch after an extraction-code change).
+/// The embeddings seam stays off unless the config flag enables it
+/// (M4 consumer).
+async fn reindex(args: &[String]) -> Result<()> {
+    let mut force = false;
+    for arg in args {
+        if arg == "--force" {
+            force = true;
+        } else {
+            bail!("unexpected argument: {arg} (usage: reindex [--force])");
+        }
+    }
+    init_tracing();
+    let cfg = Config::load()?;
+    let pool = db::connect(&cfg.database_url).await?;
+    db::migrate(&pool).await?;
+    let report = dnd_companion_index::reindex(&pool, &cfg.rules_sources.providers, force).await?;
+    for r in &report.rulesets {
+        if r.unchanged {
+            println!(
+                "[reindex] {}: unchanged (fingerprint {}), nothing to do",
+                r.ruleset, r.fingerprint
+            );
+        } else {
+            println!(
+                "[reindex] {}: {} entities indexed, {} skipped (fingerprint {})",
+                r.ruleset, r.entity_count, r.skipped_entities, r.fingerprint
+            );
+        }
+    }
+    for ruleset in &report.purged {
+        println!("[reindex] {ruleset}: purged (no provider configured for this ruleset any more)");
+    }
+    Ok(())
 }
 
 /// Probes the health endpoint on the bound port (used as the container

@@ -1,0 +1,52 @@
+{
+	"_meta": {
+		"internalCopies": [
+			"spell"
+		]
+	},
+	"spell": [
+		{
+			"name": "Zephyr Bolt",
+			"source": "TEST",
+			"page": 999,
+			"level": 2,
+			"school": "V",
+			"entries": [
+				"You hurl a dart of compressed wind. Each creature in a 10-foot {@condition Blinded|TEST}-proof line must make a {@dc 13} Dexterity saving throw, taking {@damage 3d8} force damage on a failed save. The bolt can be steered with an {@item aerial rudder|TEST} attuned to the caster.",
+				{
+					"type": "list",
+					"items": [
+						"The bolt ignores half cover.",
+						"Creatures of the {@creature air elemental|TEST} type take no damage."
+					]
+				}
+			],
+			"entriesHigherLevel": [
+				{
+					"name": "At Higher Levels",
+					"entries": [
+						"{@scaledamage 3d8|3rd|1d8|cantrip|4d8} damage when cast with a 3rd-level slot or higher."
+					]
+				}
+			]
+		},
+		{
+			"name": "Mender's Soothing Circle",
+			"source": "TEST",
+			"level": 1,
+			"entries": [
+				"A ring of soft light mends wounds. Each ally in the circle regains {@dice 1d4 + 2} hit points. {@chance 25|||Extra light!|Soft glow} lingers for one round."
+			]
+		},
+		{
+			"name": "Bad Entity (no source)",
+			"level": 0,
+			"entries": ["Must be skipped: missing source."]
+		},
+		{
+			"name": "Duplicate|Test",
+			"source": "TEST",
+			"entries": ["Must be skipped: pipe in name."]
+		}
+	]
+}
