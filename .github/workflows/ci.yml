@@ -75,3 +75,10 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Finding #75 (prevention half): a history-aware privacy pass over
+      # the pushed range — the diff-only grep misses blobs that land and
+      # get reverted within a range (gitleaks does not match paths).
+      # Full-history is deliberately NOT scanned here: the pre-scrub
+      # history is the owner's #75 operation.
+      - name: Range privacy check
+        run: sh deploy/privacy-check.sh origin/main..HEAD
