@@ -522,14 +522,15 @@ pub async fn send_message(
         let client: &dyn dnd_companion_ai::LlmClient = &*client;
         let tx2 = tx.clone();
         let mut sink = move |ev: LoopEvent| {
-            // The loop's own Done is not forwarded: the route below emits the
-            // single authoritative `done` (with messageId/citations) after
-            // persisting, so every turn ends in exactly one done/error event.
-            if matches!(ev, LoopEvent::Done) {
+            // The loop's own Done/Proposal are not forwarded: the route below
+            // emits the single authoritative `done` (with messageId/citations)
+            // and one `proposal` event per persisted proposal row (with its
+            // id), so the client never sees a proposal twice (review #52).
+            if matches!(ev, LoopEvent::Done | LoopEvent::Proposal(_)) {
                 return;
             }
             let event = match ev {
-                LoopEvent::Done => unreachable!("handled above"),
+                LoopEvent::Done | LoopEvent::Proposal(_) => unreachable!("handled above"),
                 LoopEvent::Delta(d) => sse_event("delta", &json!({"text": d})),
                 LoopEvent::ToolStart { name } => {
                     sse_event("tool", &json!({"name": name, "phase": "start"}))
@@ -537,17 +538,6 @@ pub async fn send_message(
                 LoopEvent::ToolEnd { name, ok, error } => sse_event(
                     "tool",
                     &json!({"name": name, "phase": "end", "ok": ok, "error": error}),
-                ),
-                LoopEvent::Proposal(p) => sse_event(
-                    "proposal",
-                    &json!({
-                        "summary": p.summary,
-                        "patches": p.patches.iter().map(|pt| json!({
-                            "path": pt.path,
-                            "op": match pt.op { patch::PatchOp::Set => "set", patch::PatchOp::Clear => "clear" },
-                            "value": pt.value,
-                        })).collect::<Vec<_>>(),
-                    }),
                 ),
             };
             let _ = tx2.send(Ok(event));

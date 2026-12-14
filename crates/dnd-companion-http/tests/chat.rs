@@ -661,6 +661,9 @@ async fn end_to_end_chat_with_citation_and_approved_patch() {
     // Exactly one terminal `done` per turn (the loop's internal Done is not
     // forwarded — live-verified against a real Ollama, which showed two).
     assert_eq!(body.matches("event: done").count(), 1, "{body}");
+    // #52: exactly one `proposal` event per proposal — the loop's echo without
+    // an id is dropped; only the persisted event (with the row id) is sent.
+    assert_eq!(body.matches("event: proposal").count(), 1, "{body}");
     assert!(body.contains("Testbolt deals 1d6 damage"), "{body}");
 
     // --- persisted: user + assistant messages, citation resolved ---
