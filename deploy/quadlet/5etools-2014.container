@@ -17,7 +17,10 @@ Network=dnd.network
 PublishPort=8090:80
 # Read-only: updates happen via git pull on the host, never in the
 # container (spec §7.3 updatability contract).
-Volume=/opt/dnd-companion/5etools-2014:/usr/share/nginx/html:ro,Z
+# Mount-label rule: a host dir mounted by more than one container uses the
+# shared label :z (a :Z relabel by the second container would lock the
+# first out under SELinux enforcing); single-container mounts keep :Z.
+Volume=/opt/dnd-companion/5etools-2014:/usr/share/nginx/html:ro,z
 
 HealthCmd=wget -q -O /dev/null http://127.0.0.1/ || exit 1
 HealthInterval=30s
