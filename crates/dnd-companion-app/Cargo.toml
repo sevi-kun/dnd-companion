@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 dnd-companion-http = { path = "../dnd-companion-http", version = "0.1.0" }
+dnd-companion-index = { path = "../dnd-companion-index", version = "0.1.0" }
+dnd-companion-core = { path = "../dnd-companion-core", version = "0.1.0" }
 
 anyhow.workspace = true
 axum.workspace = true
