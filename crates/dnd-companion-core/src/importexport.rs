@@ -416,6 +416,15 @@ pub fn render_markdown(sheet: &Sheet, derived: &Derived) -> String {
             .map(|l| format!(" (carrying {l} lb)"))
             .unwrap_or_default()
     ));
+    if let Some(e) = derived.encumbrance {
+        md.push_str(&format!(
+            "- Encumbrance variant: encumbered above {} lb, heavily above {} lb\n",
+            e.lightly, e.heavily
+        ));
+    }
+    if let Some(l) = derived.lift_drag {
+        md.push_str(&format!("- Lift/drag up to {l} lb\n"));
+    }
     if !sheet.skills.is_empty() {
         md.push_str("\n## Skills\n\n");
         for (skill, prof) in &sheet.skills {
