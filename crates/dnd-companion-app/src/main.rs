@@ -21,9 +21,13 @@ use dnd_companion_ai::ollama::OllamaClient;
 use dnd_companion_ai::ports::{NotesAccess, RulesSearch};
 use dnd_companion_ai::tool_loop::MAX_ITERATIONS;
 use dnd_companion_http::auth::{self, LoginRateLimiter};
-use dnd_companion_http::state::{AiSettings, AiStatus, AppState, HttpSettings, IndexSettings};
+use dnd_companion_http::state::{
+    AiSettings, AiStatus, AppState, HttpSettings, IndexSettings, NotesSettings,
+};
 use dnd_companion_index::{EmbeddingSearch, EmbeddingWriter, IndexRulesSearch};
-use dnd_companion_notes::StubNotes;
+use dnd_companion_notes::access::McpNotes;
+use dnd_companion_notes::mcp::SilverBulletMcp;
+use dnd_companion_notes::rest::SilverBulletClient;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -168,7 +172,28 @@ async fn serve() -> Result<()> {
     } else {
         Arc::new(IndexRulesSearch::fts_only(pool.clone()))
     };
-    let notes: Arc<dyn NotesAccess> = Arc::new(StubNotes);
+    // M5 notes wiring: the tool loop's read-only NotesAccess runs over
+    // silverbullet-mcp; the write seam (approval gate, journal, sheet
+    // mirror) is the SilverBullet file-CRUD client. Both take their
+    // endpoint and token from configuration only; the browser never sees
+    // a token. Unconfigured tokens keep the app running (note tools answer
+    // a clear "not configured" error; writes fail closed at the gate).
+    let notes: Arc<dyn NotesAccess> = Arc::new(McpNotes::new(Arc::new(
+        SilverBulletMcp::new(
+            cfg.notes.silverbullet_mcp_url.clone(),
+            cfg.notes.silverbullet_mcp_token.clone(),
+        )
+        .context("could not build the silverbullet-mcp client")?,
+    )));
+    let notes_write = NotesSettings {
+        client: Arc::new(
+            SilverBulletClient::new(
+                cfg.notes.silverbullet_url.clone(),
+                cfg.notes.silverbullet_auth_token.clone(),
+            )
+            .context("could not build the SilverBullet client")?,
+        ),
+    };
     let turn_timeout = call_timeout * (MAX_ITERATIONS as u32 + 2);
     let ai = AiSettings::new(
         llm.clone(),
@@ -178,7 +203,14 @@ async fn serve() -> Result<()> {
         call_timeout,
         turn_timeout,
     );
-    let state = AppState::new(pool.clone(), settings, LoginRateLimiter::new(), index, ai)?;
+    let state = AppState::new(
+        pool.clone(),
+        settings,
+        LoginRateLimiter::new(),
+        index,
+        ai,
+        notes_write,
+    )?;
 
     // Embeddings writer (M4 seam): when enabled, keep the vectors filled in
     // the background; a re-index clears stale vectors and this refills them.

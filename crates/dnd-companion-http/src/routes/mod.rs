@@ -6,6 +6,7 @@ pub mod chat;
 pub mod dashboard;
 pub mod health;
 pub mod login;
+pub mod notes;
 pub mod proxy;
 pub mod rules;
 pub mod static_assets;
@@ -98,6 +99,23 @@ pub fn router(state: AppState) -> Router {
         )
         .route_layer(axum::extract::DefaultBodyLimit::max(CHAT_LIMIT));
 
+    // M5 note-write approval gate + journal + sheet mirror. The mirror
+    // posts a small form-less body (character id in the path), the journal
+    // route has no body, and the approve/reject routes have no body: all
+    // under the central CSRF header check.
+    let notes_routes = Router::new()
+        .route(
+            "/notes-proposals/{id}/approve",
+            post(notes::approve_note_proposal),
+        )
+        .route(
+            "/notes-proposals/{id}/reject",
+            post(notes::reject_note_proposal),
+        )
+        .route("/chat/conversations/{id}/journal", post(notes::journal))
+        .route("/characters/{id}/mirror-note", post(notes::mirror_note))
+        .route_layer(axum::extract::DefaultBodyLimit::max(CHAT_LIMIT));
+
     // M4 wizard AI assist on the creation form.
     let wizard_routes = Router::new()
         .route("/wizard/assist", post(wizard::assist))
@@ -119,6 +137,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/index", get(admin::index_status))
         .merge(admin_rebuild)
         .merge(chat_routes)
+        .merge(notes_routes)
         .merge(wizard_routes)
         .merge(character_forms)
         .merge(character_pages)

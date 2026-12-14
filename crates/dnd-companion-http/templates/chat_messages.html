@@ -8,6 +8,9 @@
     {% for p in m.proposals %}
     {% include "proposal_card.html" %}
     {% endfor %}
+    {% for n in m.note_proposals %}
+    {% include "note_proposal_card.html" %}
+    {% endfor %}
 </div>
 {% else %}
 <p class="chat-empty">No messages yet — ask about a rule (e.g. “how does grappling work?”) or your sheet.</p>

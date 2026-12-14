@@ -23,7 +23,9 @@ use dnd_companion_ai::ports::{NotesAccess, RulesSearch};
 use dnd_companion_core::{Ruleset, Sheet};
 use dnd_companion_http::auth::{self, LoginRateLimiter};
 use dnd_companion_http::characters;
-use dnd_companion_http::state::{AiSettings, AiStatus, AppState, HttpSettings, IndexSettings};
+use dnd_companion_http::state::{
+    AiSettings, AiStatus, AppState, HttpSettings, IndexSettings, NotesSettings,
+};
 use dnd_companion_http::{CSRF_HEADER, router};
 use dnd_companion_index::provider::SourceProvider;
 use dnd_companion_index::{IndexRulesSearch, reindex};
@@ -127,6 +129,7 @@ async fn test_app(ai: AiSettings) -> TestApp {
         LoginRateLimiter::new(),
         IndexSettings::empty(),
         ai,
+        NotesSettings::unconfigured(),
     )
     .unwrap();
     TestApp {
@@ -724,6 +727,7 @@ async fn end_to_end_chat_with_citation_and_approved_patch() {
         LoginRateLimiter::new(),
         IndexSettings::empty(),
         ai,
+        NotesSettings::unconfigured(),
     )
     .unwrap();
     let app = TestApp {
@@ -979,6 +983,7 @@ async fn unresolved_citation_never_becomes_a_link() {
         LoginRateLimiter::new(),
         IndexSettings::empty(),
         ai,
+        NotesSettings::unconfigured(),
     )
     .unwrap();
     let app = TestApp {
@@ -1378,6 +1383,7 @@ async fn build_app_with_mock(client: Arc<MockLlm>) -> TestApp {
         LoginRateLimiter::new(),
         IndexSettings::empty(),
         ai,
+        NotesSettings::unconfigured(),
     )
     .unwrap();
     TestApp {

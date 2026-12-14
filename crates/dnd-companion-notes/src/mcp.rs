@@ -64,6 +64,16 @@ impl<M: McpClient> McpClient for &M {
     }
 }
 
+impl<M: McpClient> McpClient for std::sync::Arc<M> {
+    fn call_tool(
+        &self,
+        name: &str,
+        arguments: Value,
+    ) -> BoxFuture<'_, Result<McpToolResult, NotesError>> {
+        (**self).call_tool(name, arguments)
+    }
+}
+
 /// The real client against a configured silverbullet-mcp server.
 pub struct SilverBulletMcp {
     /// Base URL, e.g. `http://silverbullet-mcp:4000` (the `/mcp` path is

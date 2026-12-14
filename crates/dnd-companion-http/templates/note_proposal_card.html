@@ -1,0 +1,28 @@
+<div class="proposal-card note-proposal-card" id="note-proposal-{{ n.id }}">
+    <div class="proposal-head">
+        <strong>{{ n.source_label }}</strong>
+        <span class="code-chip">{{ n.path }}</span>
+        <span class="badge badge-{{ n.status }}">{{ n.status }}</span>
+    </div>
+    {% if n.is_new_page %}
+    <p class="proposal-meta">new page in the campaign space</p>
+    {% endif %}
+    <pre class="note-diff" aria-label="Proposed content diff">{% for line in n.diff %}{% if line.is_add() %}<span class="diff-add">{{ line.marker }}{{ line.text }}</span>
+{% else %}{% if line.is_remove() %}<span class="diff-remove">{{ line.marker }}{{ line.text }}</span>
+{% else %}{{ line.marker }}{{ line.text }}
+{% endif %}{% endif %}{% endfor %}</pre>
+    {% if let Some(note) = n.note %}<p class="proposal-note">{{ note }}</p>{% endif %}
+    {% if n.pending %}
+    <p class="proposal-meta">Nothing is written to the space until you approve.</p>
+    <div class="proposal-actions">
+        <form hx-post="/notes-proposals/{{ n.id }}/approve"
+              hx-target="#note-proposal-{{ n.id }}" hx-swap="outerHTML">
+            <button type="submit" class="btn-approve">Approve &amp; write</button>
+        </form>
+        <form hx-post="/notes-proposals/{{ n.id }}/reject"
+              hx-target="#note-proposal-{{ n.id }}" hx-swap="outerHTML">
+            <button type="submit" class="btn-reject">Reject</button>
+        </form>
+    </div>
+    {% endif %}
+</div>

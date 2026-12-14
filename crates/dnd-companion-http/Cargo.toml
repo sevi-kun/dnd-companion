@@ -14,6 +14,9 @@ anyhow.workspace = true
 dnd-companion-ai = { path = "../dnd-companion-ai", version = "0.1.0" }
 dnd-companion-core = { path = "../dnd-companion-core", version = "0.1.0" }
 dnd-companion-index = { path = "../dnd-companion-index", version = "0.1.0" }
+# M5: the NotesClient port (approve/journal/mirror writes) and the notes
+# path jail live in dnd-companion-notes.
+dnd-companion-notes = { path = "../dnd-companion-notes", version = "0.1.0" }
 argon2.workspace = true
 askama.workspace = true
 axum.workspace = true
@@ -34,7 +37,8 @@ url.workspace = true
 tempfile = "3"
 futures.workspace = true
 tower.workspace = true
-# M4 chat tests: the notes stub port + index port impl (already regular
-# deps via the lib; listed here so the integration tests can name them).
-dnd-companion-notes = { path = "../dnd-companion-notes", version = "0.1.0" }
+# M5 note-gate route tests: a wiremock SilverBullet behind the write seam.
+wiremock = "0.6"
+# M4 chat tests: the notes stub port + index port impl (regular deps via
+# the lib; the integration tests can also name them directly).
 tokio = { workspace = true, features = ["io-util", "sync", "rt-multi-thread", "macros", "net"] }
