@@ -2,6 +2,12 @@
 //!
 //! The set is closed: `search_rules`, `search_notes`, `read_note`,
 //! `write_note`, `propose_sheet_patch`. The loop dispatches on these names
+//!
+//! The `path` patterns mirror the ONE note-path jail
+//! (`dnd_companion_core::note_path`, finding #68): relative `*.md`,
+//! no leading `/`, no empty/`..`/`.` segment, 128 chars total. The
+//! pattern is the model's first line of defense; the validator is the
+//! enforcement.
 //! only — an unknown tool name is a non-fatal tool error fed back to the
 //! model. Every tool's inputs and results are size-capped by the loop
 //! (see `tool_loop`), and every parameter schema below is the contract the
@@ -53,8 +59,9 @@ pub fn tool_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: ToolNames::SEARCH_NOTES.into(),
-            description: "Search the group's shared campaign notes (SilverBullet space). \
-                          Available from M5; until then this tool reports that it is unavailable."
+            description: "Search the group's shared campaign notes (the shared SilverBullet \
+                          space; e.g. journal/ and characters/ pages). Returns matching \
+                          page paths with short excerpts."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -67,27 +74,28 @@ pub fn tool_defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: ToolNames::READ_NOTE.into(),
-            description: "Read one note page by its path (e.g. \"journal/2026-12-14.md\"). \
-                          Available from M5; until then this tool reports that it is unavailable."
+            description: "Read one note page by its relative path inside the space \
+                          (e.g. \"journal/2026-12-14.md\")."
                 .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._/-]{1,128}\\.md$" }
+                    "path": { "type": "string", "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)\\.(?:/|$))[A-Za-z0-9._/-]{1,125}\\.md$" }
                 },
                 "required": ["path"]
             }),
         },
         ToolDef {
             name: ToolNames::WRITE_NOTE.into(),
-            description: "Propose writing a note page. The write is only recorded as a proposal; \
-                          it is applied only after explicit user approval in the UI. \
-                          Available from M5; until then this tool reports that it is unavailable."
+            description: "Propose writing (or updating) one note page with full markdown \
+                          content. NEVER writes directly: the proposal is shown to the user \
+                          with a before/after preview and is written only after explicit \
+                          approval. Use relative paths like journal/2026-12-14.md."
                 .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._/-]{1,128}\\.md$" },
+                    "path": { "type": "string", "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))(?!.*(?:^|/)\\.(?:/|$))[A-Za-z0-9._/-]{1,125}\\.md$" },
                     "content": { "type": "string", "description": "Markdown content (max 16384 chars)" }
                 },
                 "required": ["path", "content"]

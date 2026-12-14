@@ -8,6 +8,7 @@ use std::time::Duration;
 use dnd_companion_ai::ports::{NotesAccess, RulesSearch, ToolError};
 use dnd_companion_ai::{BoxFuture, LlmClient, UnreachableClient};
 use dnd_companion_index::SourceProvider;
+use dnd_companion_notes::rest::NotesClient;
 use url::Url;
 
 use crate::auth::LoginRateLimiter;
@@ -71,6 +72,55 @@ pub struct AiStatus {
     /// otherwise).
     pub tools: bool,
     pub model: String,
+}
+
+/// The notes-stack wiring injected by the app (M5): the `NotesClient`
+/// port — the only seam through which the approval gate, the journal
+/// command, and the sheet mirror write to the SilverBullet space. The
+/// tokens live in the client impl's environment, never here in a
+/// response.
+#[derive(Clone)]
+pub struct NotesSettings {
+    pub client: Arc<dyn NotesClient>,
+}
+
+impl NotesSettings {
+    /// Wiring default for tests: a client that fails closed (no
+    /// configured SilverBullet). Routes surface this as "notes backend
+    /// not reachable".
+    pub fn unconfigured() -> Self {
+        struct UnconfiguredNotes;
+        impl NotesClient for UnconfiguredNotes {
+            fn read_page(
+                &self,
+                _path: &str,
+            ) -> BoxFuture<
+                '_,
+                Result<
+                    Option<dnd_companion_notes::rest::NoteSnapshot>,
+                    dnd_companion_notes::error::NotesError,
+                >,
+            > {
+                Box::pin(async {
+                    Err(dnd_companion_notes::error::NotesError::Auth { status: 401 })
+                })
+            }
+            fn write_page(
+                &self,
+                _path: &str,
+                _content: &str,
+                _precondition: dnd_companion_notes::rest::WritePrecondition,
+            ) -> BoxFuture<'_, Result<Option<String>, dnd_companion_notes::error::NotesError>>
+            {
+                Box::pin(async {
+                    Err(dnd_companion_notes::error::NotesError::Auth { status: 401 })
+                })
+            }
+        }
+        NotesSettings {
+            client: Arc::new(UnconfiguredNotes),
+        }
+    }
 }
 
 /// The AI wiring injected by the app (ADR-006): the `LlmClient` (the only
@@ -188,9 +238,6 @@ impl NotesAccess for NoNotes {
             })
         })
     }
-    fn write_note(&self, _path: &str, _content: &str) -> BoxFuture<'_, Result<(), ToolError>> {
-        Box::pin(async { Ok(()) })
-    }
 }
 
 struct Inner {
@@ -200,6 +247,7 @@ struct Inner {
     rate_limiter: LoginRateLimiter,
     index: IndexSettings,
     ai: AiSettings,
+    notes: NotesSettings,
     /// True while an owner-triggered background re-index runs.
     index_running: AtomicBool,
 }
@@ -209,12 +257,14 @@ struct Inner {
 pub struct AppState(Arc<Inner>);
 
 impl AppState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         pool: sqlx::SqlitePool,
         settings: HttpSettings,
         rate_limiter: LoginRateLimiter,
         index: IndexSettings,
         ai: AiSettings,
+        notes: NotesSettings,
     ) -> anyhow::Result<Self> {
         // Plain-http internal client only (no TLS features): every upstream
         // (5e.tools static servers, SilverBullet, MCP, Ollama) is LAN-internal
@@ -233,6 +283,7 @@ impl AppState {
             rate_limiter,
             index,
             ai,
+            notes,
             index_running: AtomicBool::new(false),
         })))
     }
@@ -259,6 +310,11 @@ impl AppState {
 
     pub fn ai(&self) -> &AiSettings {
         &self.0.ai
+    }
+
+    /// The notes-stack wiring (M5): the write seam for the approval gate.
+    pub fn notes(&self) -> &NotesSettings {
+        &self.0.notes
     }
 
     /// Tries to mark a re-index as running; `false` means one is already

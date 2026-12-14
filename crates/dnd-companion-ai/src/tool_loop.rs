@@ -26,10 +26,11 @@ use dnd_companion_core::patch::SheetPatch;
 use dnd_companion_core::{Citation, Ruleset, Sheet};
 
 use crate::client::{ChatMessage, ChatRequest, LlmClient, LlmError, StreamEvent, ToolCall};
-use crate::ports::{NoteExcerpt, NotesAccess, RulesSearch, ToolError};
+use crate::ports::{NoteExcerpt, NoteWriteProposal, NotesAccess, RulesSearch, ToolError};
 use crate::prompt;
 use crate::propose::parse_patch_proposal;
 use crate::tools::{ToolNames, tool_defs};
+use dnd_companion_core::note_path::validate_note_path;
 
 /// Hard cap on tool-call iterations per turn.
 pub const MAX_ITERATIONS: usize = 8;
@@ -84,6 +85,10 @@ pub enum LoopEvent {
     /// A validated sheet-patch proposal (the HTTP layer persists it and
     /// renders the approval diff; nothing is applied).
     Proposal(SheetPatch),
+    /// A validated note-write proposal (M5): the HTTP layer persists it
+    /// and renders the approval card with the before/after preview;
+    /// nothing is written to the space.
+    NoteProposal(NoteWriteProposal),
     /// The turn finished normally.
     Done,
 }
@@ -102,6 +107,7 @@ pub struct ChatOutcome {
     pub text: String,
     pub citations: Vec<Citation>,
     pub proposals: Vec<SheetPatch>,
+    pub note_proposals: Vec<NoteWriteProposal>,
     pub tool_records: Vec<ToolRecord>,
 }
 
@@ -147,6 +153,7 @@ pub async fn run_chat(
     );
 
     let mut proposals: Vec<SheetPatch> = Vec::new();
+    let mut note_proposals: Vec<NoteWriteProposal> = Vec::new();
     let mut tool_records: Vec<ToolRecord> = Vec::new();
     let mut search_citations: Vec<Citation> = Vec::new();
     for c in &pre_retrieved {
@@ -218,6 +225,7 @@ pub async fn run_chat(
                 text,
                 citations,
                 proposals,
+                note_proposals,
                 tool_records,
             });
         }
@@ -226,42 +234,68 @@ pub async fn run_chat(
             sink(LoopEvent::ToolStart {
                 name: call.name.clone(),
             });
-            let (result_text, proposal, ok, detail) =
-                execute_tool(exec, ctx, &call, &mut search_citations).await;
-            if let Some(p) = &proposal {
+            let executed = execute_tool(exec, ctx, &call, &mut search_citations).await;
+            if let Some(p) = &executed.sheet_patch {
                 sink(LoopEvent::Proposal(p.clone()));
                 proposals.push(p.clone());
             }
+            if let Some(n) = &executed.note_proposal {
+                sink(LoopEvent::NoteProposal(n.clone()));
+                note_proposals.push(n.clone());
+            }
             sink(LoopEvent::ToolEnd {
                 name: call.name.clone(),
-                ok,
-                error: if ok { None } else { Some(detail.clone()) },
+                ok: executed.ok,
+                error: if executed.ok {
+                    None
+                } else {
+                    Some(executed.detail.clone())
+                },
             });
             tool_records.push(ToolRecord {
                 name: call.name.clone(),
-                ok,
-                detail,
+                ok: executed.ok,
+                detail: executed.detail,
             });
-            messages.push(ChatMessage::tool(&call.id, &call.name, result_text));
+            messages.push(ChatMessage::tool(
+                &call.id,
+                &call.name,
+                executed.result_text,
+            ));
         }
     }
     // The loop only exits through the finalize-return above (the iteration
     // cap forces a no-tools final call), so this point is unreachable.
 }
 
+/// The result of executing one tool call.
+struct ToolExecution {
+    result_text: String,
+    sheet_patch: Option<SheetPatch>,
+    note_proposal: Option<NoteWriteProposal>,
+    ok: bool,
+    detail: String,
+}
+
 /// Executes one tool call through the ports. Returns the tool-result text
-/// (bounded), an optional validated proposal, ok, and a short detail
-/// string for the persisted tool record.
+/// (bounded), optional validated proposals, ok, and a short detail string
+/// for the persisted tool record.
 async fn execute_tool(
     exec: &ToolExecutors<'_>,
     ctx: &ChatContext,
     call: &ToolCall,
     search_citations: &mut Vec<Citation>,
-) -> (String, Option<SheetPatch>, bool, String) {
+) -> ToolExecution {
     let tool = call.name.as_str();
     if !ToolNames::ALL.contains(&tool) {
         let e = ToolError::UnknownTool(tool.to_string());
-        return (format!("error: {e}"), None, false, e.to_string());
+        return ToolExecution {
+            result_text: format!("error: {e}"),
+            sheet_patch: None,
+            note_proposal: None,
+            ok: false,
+            detail: e.to_string(),
+        };
     }
     let args_raw = serde_json::to_string(&call.arguments).unwrap_or_default();
     if args_raw.len() > MAX_TOOL_ARGS_BYTES {
@@ -270,223 +304,237 @@ async fn execute_tool(
             size: args_raw.len(),
             max: MAX_TOOL_ARGS_BYTES,
         };
-        return (format!("error: {e}"), None, false, e.to_string());
+        return ToolExecution {
+            result_text: format!("error: {e}"),
+            sheet_patch: None,
+            note_proposal: None,
+            ok: false,
+            detail: e.to_string(),
+        };
     }
-    let result: Result<(String, Option<SheetPatch>), ToolError> = async {
-        match tool {
-            ToolNames::SEARCH_RULES => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    query: String,
-                    limit: Option<u8>,
-                }
-                let args: Args = serde_json::from_value(call.arguments.clone()).map_err(|e| {
-                    ToolError::InvalidArgs {
-                        tool: tool.into(),
-                        message: e.to_string(),
+    let result: Result<(String, Option<SheetPatch>, Option<NoteWriteProposal>), ToolError> =
+        async {
+            match tool {
+                ToolNames::SEARCH_RULES => {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Args {
+                        query: String,
+                        limit: Option<u8>,
                     }
-                })?;
-                let query = prompt::truncate(args.query.trim(), 200);
-                if query.is_empty() {
-                    return Err(ToolError::InvalidArgs {
-                        tool: tool.into(),
-                        message: "query must not be empty".into(),
-                    });
-                }
-                let limit = args.limit.unwrap_or(5).clamp(1, 8);
-                let chunks = tokio::time::timeout(
-                    TOOL_TIMEOUT,
-                    exec.rules.search(ctx.ruleset, &query, limit),
-                )
-                .await
-                .map_err(|_| ToolError::TimedOut { tool: tool.into() })??;
-                for c in &chunks {
-                    let cit = c.citation();
-                    if !search_citations.contains(&cit) {
-                        search_citations.push(cit);
+                    let args: Args =
+                        serde_json::from_value(call.arguments.clone()).map_err(|e| {
+                            ToolError::InvalidArgs {
+                                tool: tool.into(),
+                                message: e.to_string(),
+                            }
+                        })?;
+                    let query = prompt::truncate(args.query.trim(), 200);
+                    if query.is_empty() {
+                        return Err(ToolError::InvalidArgs {
+                            tool: tool.into(),
+                            message: "query must not be empty".into(),
+                        });
                     }
-                }
-                let mut text = String::new();
-                for c in &chunks {
-                    let line = format!(
-                        "[{}] ({}) — {}\n",
-                        c.ref_key(),
-                        c.entity_type,
-                        prompt::truncate(&c.excerpt, prompt::MAX_CHUNK_EXCERPT_CHARS)
-                    );
-                    text.push_str(&line);
-                }
-                if text.is_empty() {
-                    text.push_str("no results");
-                }
-                Ok((prompt::truncate(&text, MAX_TOOL_RESULT_CHARS), None))
-            }
-            ToolNames::SEARCH_NOTES => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    query: String,
-                    limit: Option<u8>,
-                }
-                let args: Args = serde_json::from_value(call.arguments.clone()).map_err(|e| {
-                    ToolError::InvalidArgs {
-                        tool: tool.into(),
-                        message: e.to_string(),
-                    }
-                })?;
-                let query = prompt::truncate(args.query.trim(), 200);
-                let limit = args.limit.unwrap_or(5).clamp(1, 8);
-                let hits =
-                    tokio::time::timeout(TOOL_TIMEOUT, exec.notes.search_notes(&query, limit))
-                        .await
-                        .map_err(|_| ToolError::TimedOut { tool: tool.into() })??;
-                let text = if hits.is_empty() {
-                    "no results".to_string()
-                } else {
-                    let mut t = String::new();
-                    for h in &hits {
-                        t.push_str(&format!(
-                            "{} — {}\n",
-                            h.path,
-                            prompt::truncate(&h.excerpt, 300)
-                        ));
-                    }
-                    prompt::truncate(&t, MAX_TOOL_RESULT_CHARS)
-                };
-                Ok((text, None))
-            }
-            ToolNames::READ_NOTE => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    path: String,
-                }
-                let args: Args = serde_json::from_value(call.arguments.clone()).map_err(|e| {
-                    ToolError::InvalidArgs {
-                        tool: tool.into(),
-                        message: e.to_string(),
-                    }
-                })?;
-                let path =
-                    validate_note_path(&args.path).map_err(|message| ToolError::InvalidArgs {
-                        tool: tool.into(),
-                        message,
-                    })?;
-                let exc: NoteExcerpt =
-                    tokio::time::timeout(TOOL_TIMEOUT, exec.notes.read_note(&path))
-                        .await
-                        .map_err(|_| ToolError::TimedOut { tool: tool.into() })??;
-                Ok((
-                    prompt::truncate(
-                        &format!("# {}\n{}", exc.path, exc.content),
-                        MAX_TOOL_RESULT_CHARS,
-                    ),
-                    None,
-                ))
-            }
-            ToolNames::WRITE_NOTE => {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    path: String,
-                    content: String,
-                }
-                let args: Args = serde_json::from_value(call.arguments.clone()).map_err(|e| {
-                    ToolError::InvalidArgs {
-                        tool: tool.into(),
-                        message: e.to_string(),
-                    }
-                })?;
-                let path =
-                    validate_note_path(&args.path).map_err(|message| ToolError::InvalidArgs {
-                        tool: tool.into(),
-                        message,
-                    })?;
-                if args.content.chars().count() > 16 * 1024 {
-                    return Err(ToolError::TooLarge {
-                        tool: tool.into(),
-                        size: args.content.len(),
-                        max: 16 * 1024,
-                    });
-                }
-                tokio::time::timeout(TOOL_TIMEOUT, exec.notes.write_note(&path, &args.content))
+                    let limit = args.limit.unwrap_or(5).clamp(1, 8);
+                    let chunks = tokio::time::timeout(
+                        TOOL_TIMEOUT,
+                        exec.rules.search(ctx.ruleset, &query, limit),
+                    )
                     .await
                     .map_err(|_| ToolError::TimedOut { tool: tool.into() })??;
-                Ok((
-                    "note write proposed; it is applied only after explicit user approval"
-                        .to_string(),
-                    None,
-                ))
-            }
-            ToolNames::PROPOSE_SHEET_PATCH => {
-                let Some(sheet) = ctx.sheet.as_ref() else {
-                    return Err(ToolError::InvalidArgs {
-                        tool: tool.into(),
-                        message: "no active character sheet in context".into(),
-                    });
-                };
-                let patch = parse_patch_proposal(&call.arguments, sheet)?;
-                let text = format!(
-                    "proposal recorded ({} patch(es)): {} — awaiting explicit user approval; \
+                    for c in &chunks {
+                        let cit = c.citation();
+                        if !search_citations.contains(&cit) {
+                            search_citations.push(cit);
+                        }
+                    }
+                    let mut text = String::new();
+                    for c in &chunks {
+                        let line = format!(
+                            "[{}] ({}) — {}\n",
+                            c.ref_key(),
+                            c.entity_type,
+                            prompt::truncate(&c.excerpt, prompt::MAX_CHUNK_EXCERPT_CHARS)
+                        );
+                        text.push_str(&line);
+                    }
+                    if text.is_empty() {
+                        text.push_str("no results");
+                    }
+                    Ok((prompt::truncate(&text, MAX_TOOL_RESULT_CHARS), None, None))
+                }
+                ToolNames::SEARCH_NOTES => {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Args {
+                        query: String,
+                        limit: Option<u8>,
+                    }
+                    let args: Args =
+                        serde_json::from_value(call.arguments.clone()).map_err(|e| {
+                            ToolError::InvalidArgs {
+                                tool: tool.into(),
+                                message: e.to_string(),
+                            }
+                        })?;
+                    let query = prompt::truncate(args.query.trim(), 200);
+                    let limit = args.limit.unwrap_or(5).clamp(1, 8);
+                    let hits =
+                        tokio::time::timeout(TOOL_TIMEOUT, exec.notes.search_notes(&query, limit))
+                            .await
+                            .map_err(|_| ToolError::TimedOut { tool: tool.into() })??;
+                    let text = if hits.is_empty() {
+                        "no results".to_string()
+                    } else {
+                        let mut t = String::new();
+                        for h in &hits {
+                            t.push_str(&format!(
+                                "{} — {}\n",
+                                h.path,
+                                prompt::truncate(&h.excerpt, 300)
+                            ));
+                        }
+                        prompt::truncate(&t, MAX_TOOL_RESULT_CHARS)
+                    };
+                    Ok((text, None, None))
+                }
+                ToolNames::READ_NOTE => {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Args {
+                        path: String,
+                    }
+                    let args: Args =
+                        serde_json::from_value(call.arguments.clone()).map_err(|e| {
+                            ToolError::InvalidArgs {
+                                tool: tool.into(),
+                                message: e.to_string(),
+                            }
+                        })?;
+                    let path = validate_note_path(&args.path).map_err(|message| {
+                        ToolError::InvalidArgs {
+                            tool: tool.into(),
+                            message,
+                        }
+                    })?;
+                    let exc: NoteExcerpt =
+                        tokio::time::timeout(TOOL_TIMEOUT, exec.notes.read_note(path))
+                            .await
+                            .map_err(|_| ToolError::TimedOut { tool: tool.into() })??;
+                    Ok((
+                        prompt::truncate(
+                            &format!("# {}\n{}", exc.path, exc.content),
+                            MAX_TOOL_RESULT_CHARS,
+                        ),
+                        None,
+                        None,
+                    ))
+                }
+                ToolNames::WRITE_NOTE => {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Args {
+                        path: String,
+                        content: String,
+                    }
+                    let args: Args =
+                        serde_json::from_value(call.arguments.clone()).map_err(|e| {
+                            ToolError::InvalidArgs {
+                                tool: tool.into(),
+                                message: e.to_string(),
+                            }
+                        })?;
+                    let path = validate_note_path(&args.path).map_err(|message| {
+                        ToolError::InvalidArgs {
+                            tool: tool.into(),
+                            message,
+                        }
+                    })?;
+                    if args.content.chars().count() > 16 * 1024 {
+                        return Err(ToolError::TooLarge {
+                            tool: tool.into(),
+                            size: args.content.len(),
+                            max: 16 * 1024,
+                        });
+                    }
+                    // Read the current page (the proposal's merge base and the
+                    // before-side of the preview diff). A missing page is a
+                    // `base_content: None` proposal, not an error; any other
+                    // read failure (including unconfigured notes) fails the
+                    // tool call non-fatally so no proposal is ever recorded
+                    // against a stack we could not even read.
+                    let base_content: Option<String> = match tokio::time::timeout(
+                        TOOL_TIMEOUT,
+                        exec.notes.read_note(path),
+                    )
+                    .await
+                    {
+                        Err(_) => return Err(ToolError::TimedOut { tool: tool.into() }),
+                        Ok(Err(ToolError::NotFound { .. })) => None,
+                        Ok(Err(e)) => return Err(e),
+                        Ok(Ok(exc)) => Some(exc.content),
+                    };
+                    let proposal = NoteWriteProposal {
+                        path: path.to_string(),
+                        base_content,
+                        new_content: args.content,
+                    };
+                    let text = format!(
+                        "note write proposal recorded for {} — shown to the user for approval; \
+                     nothing is written to the space until the user approves it",
+                        prompt::truncate(path, 128)
+                    );
+                    Ok((text, None, Some(proposal)))
+                }
+                ToolNames::PROPOSE_SHEET_PATCH => {
+                    let Some(sheet) = ctx.sheet.as_ref() else {
+                        return Err(ToolError::InvalidArgs {
+                            tool: tool.into(),
+                            message: "no active character sheet in context".into(),
+                        });
+                    };
+                    let patch = parse_patch_proposal(&call.arguments, sheet)?;
+                    let text = format!(
+                        "proposal recorded ({} patch(es)): {} — awaiting explicit user approval; \
                      nothing has been applied",
-                    patch.patches.len(),
-                    prompt::truncate(&patch.summary, 200)
-                );
-                Ok((text, Some(patch)))
+                        patch.patches.len(),
+                        prompt::truncate(&patch.summary, 200)
+                    );
+                    Ok((text, Some(patch), None))
+                }
+                _ => unreachable!("checked against ToolNames::ALL above"),
             }
-            _ => unreachable!("checked against ToolNames::ALL above"),
         }
-    }
-    .await;
+        .await;
 
     match result {
-        Ok((text, proposal)) => {
-            let detail = if proposal.is_some() {
-                format!(
-                    "proposal: {} patches",
-                    proposal.as_ref().map(|p| p.patches.len()).unwrap_or(0)
-                )
+        Ok((text, sheet_patch, note_proposal)) => {
+            let detail = if let Some(p) = &sheet_patch {
+                format!("proposal: {} patches", p.patches.len())
+            } else if note_proposal.is_some() {
+                "note write proposal".to_string()
             } else {
                 format!("ok ({} chars)", text.chars().count())
             };
-            (text, proposal, true, detail)
+            ToolExecution {
+                result_text: text,
+                sheet_patch,
+                note_proposal,
+                ok: true,
+                detail,
+            }
         }
         Err(e) => {
             let msg = e.to_string();
-            (
-                format!("error: {}", prompt::truncate(&msg, 300)),
-                None,
-                false,
-                msg,
-            )
+            ToolExecution {
+                result_text: format!("error: {}", prompt::truncate(&msg, 300)),
+                sheet_patch: None,
+                note_proposal: None,
+                ok: false,
+                detail: msg,
+            }
         }
-    }
-}
-
-/// Validates a note path the model sent: relative `*.md` path of
-/// `[A-Za-z0-9._/-]` chars, no leading `/`, no empty segment, no `..`
-/// segment (CWE-22 — note paths must stay inside the space; review #54).
-fn validate_note_path(path: &str) -> Result<String, String> {
-    // Relative path only: no leading '/', no empty segment ('//' or a
-    // trailing '/'), no '..' segment — the M5 silverbullet-mcp client will
-    // prefix the space root onto this, so it must stay inside the space
-    // (CWE-22, review #54).
-    let segments: Vec<&str> = path.split('/').collect();
-    let ok = !path.is_empty()
-        && path.len() <= 129
-        && path.ends_with(".md")
-        && !path.starts_with('/')
-        && path
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
-        && segments.iter().all(|seg| !seg.is_empty() && *seg != "..");
-    if ok {
-        Ok(path.to_string())
-    } else {
-        Err(format!(
-            "path must be a relative .md path of [A-Za-z0-9._-] segments (1-128 chars, no leading '/', no empty segment, no '..') — got {path:?}"
-        ))
     }
 }
 
@@ -606,15 +654,51 @@ mod tests {
                 })
             })
         }
-        fn write_note(
+    }
+
+    /// A notes port with a live `read_note` (the M5 write path needs the
+    /// merge base): returns preset pages, `NotFound` for missing ones.
+    struct MockNotesLive {
+        pages: Vec<(&'static str, &'static str)>,
+        reads: Mutex<Vec<String>>,
+    }
+
+    impl MockNotesLive {
+        fn new(pages: Vec<(&'static str, &'static str)>) -> Self {
+            MockNotesLive {
+                pages,
+                reads: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl NotesAccess for MockNotesLive {
+        fn search_notes(
             &self,
-            _p: &str,
-            _c: &str,
-        ) -> crate::client::BoxFuture<'_, Result<(), ToolError>> {
-            Box::pin(async {
-                Err(ToolError::Unavailable {
-                    tool: ToolNames::WRITE_NOTE.into(),
-                    reason: "available from M5".into(),
+            _q: &str,
+            _l: u8,
+        ) -> crate::client::BoxFuture<'_, Result<Vec<NoteHit>, ToolError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn read_note(
+            &self,
+            p: &str,
+        ) -> crate::client::BoxFuture<'_, Result<NoteExcerpt, ToolError>> {
+            if let Ok(mut reads) = self.reads.lock() {
+                reads.push(p.to_string());
+            }
+            let found = self
+                .pages
+                .iter()
+                .find(|(page, _)| *page == p)
+                .map(|(_, c)| NoteExcerpt {
+                    path: p.to_string(),
+                    content: c.to_string(),
+                });
+            Box::pin(async move {
+                found.ok_or(ToolError::NotFound {
+                    tool: ToolNames::READ_NOTE.into(),
+                    message: "note not found".into(),
                 })
             })
         }
@@ -810,6 +894,155 @@ mod tests {
             .find(|m| m.role == crate::client::ChatRole::Tool)
             .unwrap();
         assert!(tool_msg.content.contains("nothing has been applied"));
+    }
+
+    /// M5: `write_note` never writes — it produces a proposal carrying the
+    /// merge base (read through the port), and the tool result tells the
+    /// model the user must approve.
+    #[tokio::test]
+    async fn write_note_records_proposal_and_never_writes() {
+        let notes = MockNotesLive::new(vec![("journal/2026-12-15.md", "# Journal\n\nold")]);
+        let client = MockLlm::new(vec![
+            Ok(vec![
+                StreamEvent::Delta("Recorded.".into()),
+                StreamEvent::Done {
+                    finish_reason: "stop".into(),
+                },
+            ]),
+            Ok(vec![
+                StreamEvent::ToolCalls(vec![ToolCall {
+                    id: "call-0".into(),
+                    name: "write_note".into(),
+                    arguments: serde_json::json!({
+                        "path": "journal/2026-12-15.md",
+                        "content": "# Journal\n\nnew section"
+                    }),
+                }]),
+                StreamEvent::Done {
+                    finish_reason: "tool_calls".into(),
+                },
+            ]),
+        ]);
+        let rules = MockRules {
+            chunks: vec![],
+            resolved: vec![],
+        };
+        let exec = ToolExecutors {
+            rules: &rules,
+            notes: &notes,
+        };
+        let mut events = Vec::new();
+        let outcome = run_chat(&client, &exec, &ctx(None, true), "journal this", &mut |e| {
+            events.push(e)
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome.note_proposals.len(), 1);
+        let proposal = &outcome.note_proposals[0];
+        assert_eq!(proposal.path, "journal/2026-12-15.md");
+        assert_eq!(proposal.base_content.as_deref(), Some("# Journal\n\nold"));
+        assert!(proposal.new_content.contains("new section"));
+        // The merge base was read through the port (read-merge-write).
+        assert_eq!(
+            notes.reads.lock().unwrap().as_slice(),
+            ["journal/2026-12-15.md"]
+        );
+        // The loop streamed the note-proposal event (the route persists it).
+        assert!(
+            events.iter().any(
+                |e| matches!(e, LoopEvent::NoteProposal(p) if p.path == "journal/2026-12-15.md")
+            )
+        );
+        // The model was told: approval required, nothing written.
+        let calls = client.calls.lock().unwrap();
+        let tool_msg = calls[1]
+            .messages
+            .iter()
+            .find(|m| m.role == ChatRole::Tool)
+            .unwrap();
+        assert!(tool_msg.content.contains("approval"));
+        assert!(tool_msg.content.contains("nothing is written"));
+    }
+
+    /// M5: a write to a page the space does not have yet records a
+    /// `base_content: None` proposal (creation), not an error.
+    #[tokio::test]
+    async fn write_note_to_missing_page_proposes_creation() {
+        let notes = MockNotesLive::new(vec![]);
+        let client = MockLlm::new(vec![
+            Ok(vec![
+                StreamEvent::Delta("ok".into()),
+                StreamEvent::Done {
+                    finish_reason: "stop".into(),
+                },
+            ]),
+            Ok(vec![
+                StreamEvent::ToolCalls(vec![ToolCall {
+                    id: "call-0".into(),
+                    name: "write_note".into(),
+                    arguments: serde_json::json!({
+                        "path": "characters/hero.md",
+                        "content": "# Hero"
+                    }),
+                }]),
+                StreamEvent::Done {
+                    finish_reason: "tool_calls".into(),
+                },
+            ]),
+        ]);
+        let rules = MockRules {
+            chunks: vec![],
+            resolved: vec![],
+        };
+        let exec = ToolExecutors {
+            rules: &rules,
+            notes: &notes,
+        };
+        let outcome = run_chat(&client, &exec, &ctx(None, true), "hi", &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(outcome.note_proposals.len(), 1);
+        assert!(outcome.note_proposals[0].base_content.is_none());
+    }
+
+    /// M5: a bad path is a non-fatal tool error and records no proposal.
+    #[tokio::test]
+    async fn write_note_rejects_bad_path_without_proposal() {
+        let notes = MockNotesLive::new(vec![]);
+        let client = MockLlm::new(vec![
+            Ok(vec![
+                StreamEvent::Delta("ok".into()),
+                StreamEvent::Done {
+                    finish_reason: "stop".into(),
+                },
+            ]),
+            Ok(vec![
+                StreamEvent::ToolCalls(vec![ToolCall {
+                    id: "call-0".into(),
+                    name: "write_note".into(),
+                    arguments: serde_json::json!({
+                        "path": "../outside.md",
+                        "content": "nope"
+                    }),
+                }]),
+                StreamEvent::Done {
+                    finish_reason: "tool_calls".into(),
+                },
+            ]),
+        ]);
+        let rules = MockRules {
+            chunks: vec![],
+            resolved: vec![],
+        };
+        let exec = ToolExecutors {
+            rules: &rules,
+            notes: &notes,
+        };
+        let outcome = run_chat(&client, &exec, &ctx(None, true), "hi", &mut |_| {})
+            .await
+            .unwrap();
+        assert!(outcome.note_proposals.is_empty());
+        assert!(!outcome.tool_records[0].ok);
     }
 
     #[tokio::test]

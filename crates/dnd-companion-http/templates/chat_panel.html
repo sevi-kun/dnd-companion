@@ -10,6 +10,13 @@
         {% endfor %}
     </select>
     <button type="button" id="chat-new" title="New conversation">+ New</button>
+    {% if active_conversation_id > 0 %}
+    <button type="button" id="chat-journal" class="no-print"
+            hx-post="/chat/conversations/{{ active_conversation_id }}/journal"
+            hx-target="#chat-pending-notes" hx-swap="beforeend"
+            title="Write/append a session digest to the campaign journal (a note-write proposal you approve)">
+            Journal this session</button>
+    {% endif %}
     <input type="search" id="chat-search" placeholder="Search chat history…" maxlength="128" autocomplete="off">
     <button type="button" class="panel-resize" data-target="chat-panel" data-delta="-40" title="Narrow chat">◀</button>
     <button type="button" class="panel-resize" data-target="chat-panel" data-delta="40" title="Widen chat">▶</button>
@@ -18,6 +25,14 @@
 {% if !status.available %}
 <p class="chat-offline" id="chat-offline" role="status">AI endpoint offline — messages will fail until it answers again. The rest of the app is unaffected.</p>
 {% endif %}
+<div class="chat-pending-notes" id="chat-pending-notes" aria-live="polite">
+    {% if !pending_notes.is_empty() %}
+    <h3>Pending note writes</h3>
+    {% endif %}
+    {% for n in pending_notes %}
+    {% include "note_proposal_card.html" %}
+    {% endfor %}
+</div>
 <div class="chat-messages" id="chat-messages">
     {% include "chat_messages.html" %}
 </div>

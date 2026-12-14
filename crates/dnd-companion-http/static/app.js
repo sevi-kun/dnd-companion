@@ -11,15 +11,19 @@
 //   - service-worker registration (ADR-005)
 //   - M2 offline foundation (ADR-005): the last-loaded sheet snapshot and the
 //     field-level edit queue live in IndexedDB; queued edits sync against the
-//     sheet revision on reconnect. The full spec §7.1 acceptance is M5.
+//     sheet revision on reconnect.
+//   - M5 offline pass (spec §7.1): explicit offline states for the
+//     server-dependent panels (docs + notes overlays), a queued-edits
+//     counter in the offline badge, an online flush on load, and a
+//     notes-panel refresh when an approved note write lands.
 "use strict";
 
 (function () {
     const LS_KEY = "dnd-panel-state-v1";
 
     const state = {
-        docs: { open: false, edition: "2024", editionPinned: false, width: null, url: {} },
-        notes: { open: false, width: null, url: null },
+        docs: { open: false, edition: "2024", editionPinned: false, width: null, side: "right", url: {} },
+        notes: { open: false, width: null, side: "right", url: null },
         chat: { open: false, x: null, y: null, w: null, h: null, width: null },
     };
 
@@ -59,9 +63,27 @@
         setPanel("notes", state.notes.open);
         setPanel("chat", state.chat.open);
         setEdition(currentEdition(), false);
+        applySide("docs", state.docs.side);
+        applySide("notes", state.notes.side);
         if (state.docs.width) applyWidth("docs-panel", state.docs.width);
         if (state.notes.width) applyWidth("notes-panel", state.notes.width);
         applyChatGeom();
+    }
+
+    // Per-panel left/right side (issue #62), persisted like the other
+    // panel state. Panels on the same side stack side-by-side (docs keeps
+    // the outer edge via DOM order).
+    function applySide(name, side) {
+        state[name].side = side === "left" ? "left" : "right";
+        const panel = $(name + "-panel");
+        if (!panel) return;
+        panel.classList.toggle("pinned-left", state[name].side === "left");
+        panel.classList.toggle("pinned-right", state[name].side === "right");
+        saveState();
+    }
+
+    function toggleSide(name) {
+        applySide(name, state[name].side === "right" ? "left" : "right");
     }
 
     // Floating chat window geometry (M4): persisted in the same
@@ -355,9 +377,38 @@
             .catch(() => { /* offline: keep the last snapshot */ });
     }
 
+    // Offline badge + panel overlays (spec §7.1: server-dependent panels
+    // show a clear offline state instead of failing silently).
     function setOfflineBadge() {
         const el = $("offline-status");
-        if (el) el.hidden = navigator.onLine;
+        if (el) {
+            el.hidden = navigator.onLine;
+            if (!navigator.onLine) {
+                updateQueuedCount().then((count) => {
+                    el.textContent = count > 0
+                        ? "Offline — " + count + " sheet edit(s) queued; they will sync on reconnect."
+                        : "Offline — sheet edits are queued and will sync on reconnect.";
+                }).catch(() => { /* best-effort */ });
+            }
+        }
+        for (const overlay of document.querySelectorAll("[data-panel-offline]")) {
+            overlay.hidden = navigator.onLine;
+        }
+    }
+
+    // How many field-level edits are queued for the active character.
+    function updateQueuedCount() {
+        const info = paneInfo();
+        if (!info) return Promise.resolve(0);
+        return dbGetAll("queue").then((entries) =>
+            entries.filter((e) => e.characterId === info.characterId).length
+        );
+    }
+
+    // Recover the panels when the connection returns: reload open iframes.
+    function reloadPanelsIfOpen() {
+        if (state.docs.open) $("docs-frame").src = docsUrl();
+        if (state.notes.open) $("notes-frame").src = notesUrl();
     }
 
     // Queue one field-level patch for the active character.
@@ -406,7 +457,11 @@
     // Flush the queue for a character: POST the patches with the base
     // revision of the oldest entry; on 409 rebase onto the server revision
     // (field-level last-write-wins — the full conflict UI is M5).
-    function flushQueue(characterId) {
+    // `attempt` caps the rebase loop: a pathological concurrent writer
+    // must not turn it into unbounded recursion (the queue simply stays
+    // and is retried on the next online event).
+    function flushQueue(characterId, attempt) {
+        attempt = attempt || 0;
         return dbGetAll("queue").then((entries) => {
             const mine = entries.filter((e) => e.characterId === characterId);
             if (!mine.length) return Promise.resolve();
@@ -425,6 +480,7 @@
                 body: JSON.stringify({ base_revision: baseRevision, patches }),
             }).then((resp) => {
                 if (resp.status === 409) {
+                    if (attempt >= 2) return Promise.resolve(); // leave queued; next online event retries
                     return resp.json().then((conflict) => {
                         // Rebase: server revision wins as the new base; retry once.
                         return dbPut("sheet", {
@@ -437,7 +493,7 @@
                             return Promise.all(retry.map((e) => dbPut("queue", e))).then(() => {
                                 const info = paneInfo();
                                 if (info) info.revision = conflict.revision;
-                                return flushQueue(characterId);
+                                return flushQueue(characterId, attempt + 1);
                             });
                         });
                     });
@@ -457,11 +513,25 @@
     function wireOffline() {
         window.addEventListener("online", () => {
             setOfflineBadge();
+            reloadPanelsIfOpen();
             const info = paneInfo();
             if (info) flushQueue(info.characterId);
         });
         window.addEventListener("offline", setOfflineBadge);
         setOfflineBadge();
+
+        // A leftover queue from a previous offline session flushes as soon
+        // as the app loads online (the user may have gone offline→offline).
+        if (navigator.onLine) {
+            const info = paneInfo();
+            if (info) flushQueue(info.characterId);
+        }
+
+        // An approved note write (journal, mirror, chat) refreshes the
+        // notes panel so the new page is visible immediately.
+        document.body.addEventListener("notesUpdated", () => {
+            if (state.notes.open) $("notes-frame").src = notesUrl();
+        });
 
         // Queue character mutations while offline (HTMX would fail).
         document.body.addEventListener("htmx:beforeRequest", (event) => {
@@ -565,6 +635,10 @@
         $("toggle-chat").addEventListener("click", () => setPanel("chat", !state.chat.open));
         $("docs-close").addEventListener("click", () => setPanel("docs", false));
         $("notes-close").addEventListener("click", () => setPanel("notes", false));
+        $("docs-side").addEventListener("click", () => toggleSide("docs"));
+        $("notes-side").addEventListener("click", () => toggleSide("notes"));
+        wireDragHandle("docs");
+        wireDragHandle("notes");
         // Manual edition choice pins the toggle (spec §4.3: it still defaults
         // to the active character's ruleset until pinned).
         $("docs-ed-2024").addEventListener("click", () => setEdition("2024", true, true));
@@ -591,6 +665,52 @@
             });
         }
 
+        // Edge drag-resize (issue #62): pointer drag on the handle; the
+        // ± buttons and the handle's arrow keys remain the keyboard paths
+        // (spec §6).
+        function wireDragHandle(name) {
+            const handle = $(name + "-drag-handle");
+            const panel = $(name + "-panel");
+            if (!handle || !panel) return;
+            handle.addEventListener("pointerdown", (event) => {
+                event.preventDefault();
+                handle.setPointerCapture(event.pointerId);
+                const startX = event.clientX;
+                const startWidth = panel.getBoundingClientRect().width;
+                const startSide = state[name].side;
+                const move = (ev) => {
+                    const delta = startSide === "right"
+                        ? ev.clientX - startX   // dragging the left edge left = wider
+                        : startX - ev.clientX; // pinned left: dragging right edge right = wider
+                    const next = Math.max(240, Math.min(760, startWidth - delta));
+                    panel.style.width = next + "px";
+                };
+                const up = (ev) => {
+                    handle.releasePointerCapture(ev.pointerId);
+                    handle.removeEventListener("pointermove", move);
+                    handle.removeEventListener("pointerup", up);
+                    handle.removeEventListener("pointercancel", up);
+                    state[name].width = Math.round(panel.getBoundingClientRect().width);
+                    saveState();
+                    ev.preventDefault();
+                };
+                handle.addEventListener("pointermove", move);
+                handle.addEventListener("pointerup", up);
+                handle.addEventListener("pointercancel", up);
+            });
+            // Keyboard resize on the handle (the buttons stay too).
+            handle.addEventListener("keydown", (event) => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                const delta = event.key === "ArrowLeft" ? -40 : 40;
+                const current = panel.getBoundingClientRect().width;
+                const next = Math.max(240, Math.min(760, current + delta));
+                panel.style.width = next + "px";
+                state[name].width = Math.round(next);
+                saveState();
+            });
+        }
+
         // Keyboard shortcuts (spec §6: everything reachable without a mouse).
         document.addEventListener("keydown", (event) => {
             if (event.target instanceof HTMLInputElement ||
@@ -604,8 +724,94 @@
             }
         });
 
+        wireStandardArray();
         wireIframePersistence();
         wireOffline();
+    }
+
+    // --- Standard-array ability assignment (issue #58) -------------------------
+    //
+    // When the creation method is "standard array", the six number inputs
+    // become per-ability dropdowns constrained to the array [15,14,13,12,10,8],
+    // each value usable exactly once (options used elsewhere are disabled).
+    // Manual and point-buy keep the number inputs; the server validates the
+    // permutation either way (core abilities.rs).
+
+    function wireStandardArray() {
+        const method = document.querySelector('select[name="ability_method"]');
+        if (!method) return; // edit form or no method step
+        const grid = method.closest("fieldset").querySelector(".score-grid");
+        if (!grid) return;
+        const ARRAY = [15, 14, 13, 12, 10, 8];
+        const ABILITIES = ["str", "dex", "con", "int", "wis", "cha"];
+
+        const currentScores = () => ABILITIES.map((ab) => {
+            const el = grid.querySelector('[name="score_' + ab + '"]');
+            return el ? el.value : "";
+        });
+
+        const rebuildSelects = () => {
+            const values = currentScores();
+            // Assign the array in order to abilities that don't already
+            // hold an array value (first switch pre-fills 15..8).
+            const used = new Set(ARRAY.filter((v) => values.includes(String(v))));
+            grid.innerHTML = "";
+            ABILITIES.forEach((ab, i) => {
+                let value = values[i];
+                if (!ARRAY.includes(Number(value))) {
+                    value = String(ARRAY.find((v) => !used.has(v)) ?? "");
+                    if (value) used.add(Number(value));
+                }
+                const label = document.createElement("label");
+                const select = document.createElement("select");
+                select.name = "score_" + ab;
+                select.dataset.scoreSelect = "1";
+                for (const v of ARRAY) {
+                    const option = document.createElement("option");
+                    option.value = String(v);
+                    option.textContent = String(v);
+                    select.append(option);
+                }
+                select.value = value;
+                select.addEventListener("change", refreshOptions);
+                label.append(document.createTextNode(ab + " "), select);
+                grid.append(label);
+            });
+            refreshOptions();
+        };
+
+        const refreshOptions = () => {
+            const selects = Array.from(grid.querySelectorAll("select[data-score-select]"));
+            const taken = selects.map((sel) => sel.value);
+            for (const sel of selects) {
+                for (const option of sel.options) {
+                    option.disabled = option.value !== sel.value && taken.includes(option.value);
+                }
+            }
+        };
+
+        const rebuildInputs = () => {
+            const values = currentScores();
+            grid.innerHTML = "";
+            ABILITIES.forEach((ab, i) => {
+                const label = document.createElement("label");
+                const input = document.createElement("input");
+                input.type = "number";
+                input.name = "score_" + ab;
+                input.min = "1";
+                input.max = "30";
+                input.required = true;
+                input.value = values[i] || "";
+                label.append(document.createTextNode(ab + " "), input);
+                grid.append(label);
+            });
+        };
+
+        method.addEventListener("change", () => {
+            if (method.value === "standard_array") rebuildSelects();
+            else rebuildInputs();
+        });
+        if (method.value === "standard_array") rebuildSelects();
     }
 
     function registerServiceWorker() {

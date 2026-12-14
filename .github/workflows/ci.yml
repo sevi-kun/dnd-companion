@@ -31,9 +31,19 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --workspace --all-features
+      # Finding #72: the SW session-aware shell-scheme pin. Node-level
+      # harness (stub caches/fetch/self — no browser); ubuntu-latest ships
+      # node, and the harness needs the global webcrypto (node >= 19).
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: SW shell-scheme tests
+        run: node crates/dnd-companion-http/tests/sw-shell.test.mjs
 
   deny:
     name: cargo-deny

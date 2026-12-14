@@ -1,10 +1,16 @@
-# podman-compose alternative to the quadlet units (spec §5.4; either works).
+# The compose stack (spec §5.4). LOCAL DEVELOPMENT PATH (issue #63): the
+# tracked quadlet units stay the production path; this file is the
+# one-command local stack behind `just dev` (works from a distrobox and a
+# host shell).
 #
-#   cp deploy/.env.example .env   # fill in real values; never commit it
-#   podman-compose -f deploy/compose.yaml up -d
+# All host paths derive from ONE key (issue #63 design directive): set
+# DND_STACK_DIR in deploy/.env (local default: $HOME/dnd-stack, written by
+# `just dev`; deployment-host default: /opt/dnd-companion below). The file
+# stays machine-neutral — no local edits, ever; use the untracked
+# deploy/compose.local.yaml override for experiments.
 #
-# Placeholder host paths follow the README layout; ports default per the
-# documented conventions and can be overridden from .env.
+#   just dev          # generate deploy/.env if missing, build, up, health
+#   just dev-init     # create the owner + re-index
 #
 # Mount-label rule: a host directory mounted by MORE THAN ONE container
 # gets the shared label :z (no per-container MCS categories — a :Z relabel
@@ -26,7 +32,7 @@ services:
     ports:
       - "${DND_PORT_DOCS_2014:-8090}:80"
     volumes:
-      - /opt/dnd-companion/5etools-2014:/usr/share/nginx/html:ro,z
+      - ${DND_STACK_DIR:-/opt/dnd-companion}/5etools-2014:/usr/share/nginx/html:ro,z
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
       interval: 30s
@@ -41,7 +47,7 @@ services:
     ports:
       - "${DND_PORT_DOCS_2024:-8091}:80"
     volumes:
-      - /opt/dnd-companion/5etools-2024:/usr/share/nginx/html:ro,z
+      - ${DND_STACK_DIR:-/opt/dnd-companion}/5etools-2024:/usr/share/nginx/html:ro,z
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
       interval: 30s
@@ -56,7 +62,7 @@ services:
     ports:
       - "${DND_PORT_SILVERBULLET:-8092}:3000"
     volumes:
-      - /opt/dnd-companion/silverbullet-space:/space:Z
+      - ${DND_STACK_DIR:-/opt/dnd-companion}/silverbullet-space:/space:Z
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/.instance || exit 1"]
       interval: 30s
@@ -97,12 +103,12 @@ services:
     read_only: true
     tmpfs: [/tmp]
     volumes:
-      - /opt/dnd-companion/data:/var/lib/dnd-companion:Z
+      - ${DND_STACK_DIR:-/opt/dnd-companion}/data:/var/lib/dnd-companion:Z
       # Rules-index sources (M3): read-only mounts of the 5e.tools clones
       # so the app can ingest them (paths per deploy/.env.example's
       # DND_RULES_SOURCES_* keys; spec §7.3 — the app never writes them).
-      - /opt/dnd-companion/5etools-2014:/srv/5etools-2014:ro,z
-      - /opt/dnd-companion/5etools-2024:/srv/5etools-2024:ro,z
+      - ${DND_STACK_DIR:-/opt/dnd-companion}/5etools-2014:/srv/5etools-2014:ro,z
+      - ${DND_STACK_DIR:-/opt/dnd-companion}/5etools-2024:/srv/5etools-2024:ro,z
     healthcheck:
       test: ["CMD", "dnd-companion", "healthcheck"]
       interval: 30s

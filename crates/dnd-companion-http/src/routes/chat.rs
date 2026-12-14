@@ -44,6 +44,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use crate::characters::{self, CharacterRow};
 use crate::chat::{self, ChatSearchRow, ConversationRow, MessageRow, ProposalRow};
 use crate::middleware::CurrentUser;
+use crate::notes::{self, NoteProposalRow};
 use crate::state::AppState;
 use crate::templates;
 
@@ -161,6 +162,7 @@ pub struct MessageView {
     pub segments: Vec<Segment>,
     pub tools: Vec<ToolRecView>,
     pub proposals: Vec<ProposalView>,
+    pub note_proposals: Vec<crate::routes::notes::NoteProposalView>,
     pub created_at: String,
 }
 
@@ -229,7 +231,11 @@ fn build_segments(content: &str, citations: &[Citation]) -> Vec<Segment> {
     merged
 }
 
-fn message_view(row: &MessageRow, proposals: &[ProposalRow]) -> MessageView {
+fn message_view(
+    row: &MessageRow,
+    proposals: &[ProposalRow],
+    note_proposals: &[NoteProposalRow],
+) -> MessageView {
     let citations = row.citations();
     let tools: Vec<ToolRecView> = row
         .tool_json
@@ -253,6 +259,11 @@ fn message_view(row: &MessageRow, proposals: &[ProposalRow]) -> MessageView {
             .filter(|p| p.message_id == Some(row.id))
             .map(ProposalView::from_row)
             .collect(),
+        note_proposals: note_proposals
+            .iter()
+            .filter(|p| p.message_id == Some(row.id))
+            .map(crate::routes::notes::NoteProposalView::from_row)
+            .collect(),
         created_at: row.created_at.clone(),
     }
 }
@@ -264,7 +275,9 @@ fn message_view(row: &MessageRow, proposals: &[ProposalRow]) -> MessageView {
 struct ChatPanelTemplate {
     status: StatusView,
     conversations: Vec<ConvItem>,
+    active_conversation_id: i64,
     messages: Vec<MessageView>,
+    pending_notes: Vec<crate::routes::notes::NoteProposalView>,
 }
 
 #[derive(Template)]
@@ -311,13 +324,27 @@ async fn panel_view(
     if let Some(id) = active_id {
         let rows = chat::list_messages(pool, id).await?;
         let proposals = chat::list_proposals(pool, id).await?;
-        messages = rows.iter().map(|r| message_view(r, &proposals)).collect();
+        let note_proposals = notes::list_note_proposals_for_conversation(pool, user_id, id).await?;
+        messages = rows
+            .iter()
+            .map(|r| message_view(r, &proposals, &note_proposals))
+            .collect();
     }
+    // Pending note writes the user has not decided on yet (journal,
+    // mirror, or chat proposals from earlier turns) stay visible.
+    let pending = notes::list_pending_note_proposals(pool, user_id)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(crate::routes::notes::NoteProposalView::from_row)
+        .collect();
     let _ = csrf_token;
     Ok(ChatPanelTemplate {
         status: status_view(state),
         conversations: items,
+        active_conversation_id: active_id.unwrap_or(0),
         messages,
+        pending_notes: pending,
     })
 }
 
@@ -362,7 +389,15 @@ pub async fn messages(
         Ok(p) => p,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let messages = rows.iter().map(|r| message_view(r, &proposals)).collect();
+    let note_proposals =
+        match notes::list_note_proposals_for_conversation(&pool, user.user_id, id).await {
+            Ok(p) => p,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+    let messages = rows
+        .iter()
+        .map(|r| message_view(r, &proposals, &note_proposals))
+        .collect();
     templates::render(ChatMessagesTemplate { messages })
 }
 
@@ -523,15 +558,22 @@ pub async fn send_message(
         let client: &dyn dnd_companion_ai::LlmClient = &*client;
         let tx2 = tx.clone();
         let mut sink = move |ev: LoopEvent| {
-            // The loop's own Done/Proposal are not forwarded: the route below
-            // emits the single authoritative `done` (with messageId/citations)
-            // and one `proposal` event per persisted proposal row (with its
-            // id), so the client never sees a proposal twice (review #52).
-            if matches!(ev, LoopEvent::Done | LoopEvent::Proposal(_)) {
+            // The loop's own Done/Proposal/NoteProposal echoes are not
+            // forwarded: the route below emits the single authoritative
+            // `done` (with messageId/citations), one `proposal` event per
+            // persisted sheet-patch row, and one `noteproposal` event per
+            // persisted note-write row (each with its id), so the client
+            // never sees a proposal twice (review #52 pattern).
+            if matches!(
+                ev,
+                LoopEvent::Done | LoopEvent::Proposal(_) | LoopEvent::NoteProposal(_)
+            ) {
                 return;
             }
             let event = match ev {
-                LoopEvent::Done | LoopEvent::Proposal(_) => unreachable!("handled above"),
+                LoopEvent::Done | LoopEvent::Proposal(_) | LoopEvent::NoteProposal(_) => {
+                    unreachable!("handled above")
+                }
                 LoopEvent::Delta(d) => sse_event("delta", &json!({"text": d})),
                 LoopEvent::ToolStart { name } => {
                     sse_event("tool", &json!({"name": name, "phase": "start"}))
@@ -601,6 +643,21 @@ pub async fn send_message(
                 return;
             }
         };
+        // Persist note-write proposals (pending — written only via the
+        // note approval route; M5 gate).
+        for note_proposal in &outcome.note_proposals {
+            match notes::create_from_loop(&pool2, user_id, conv_id, assistant.id, note_proposal)
+                .await
+            {
+                Ok(row) => {
+                    let _ = tx.send(Ok(sse_event(
+                        "noteproposal",
+                        &json!({"id": row.id, "path": row.path, "status": "pending"}),
+                    )));
+                }
+                Err(err) => tracing::warn!(%err, "persist note proposal failed"),
+            }
+        }
         // Persist proposals (pending — applied only via the approval route).
         for patch in &outcome.proposals {
             if let Some(cid) = character_id {

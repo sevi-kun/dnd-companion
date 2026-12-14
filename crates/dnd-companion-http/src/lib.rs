@@ -15,6 +15,7 @@ pub mod chat;
 pub mod cookies;
 pub mod form;
 pub mod middleware;
+pub mod notes;
 pub mod routes;
 pub mod sheet_view;
 

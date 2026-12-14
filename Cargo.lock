@@ -461,6 +461,7 @@ dependencies = [
  "tower",
  "tracing",
  "url",
+ "wiremock",
 ]
 
 [[package]]
@@ -488,6 +489,14 @@ name = "dnd-companion-notes"
 version = "0.1.0"
 dependencies = [
  "dnd-companion-ai",
+ "dnd-companion-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]
