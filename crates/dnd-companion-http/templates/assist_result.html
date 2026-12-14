@@ -1,0 +1,15 @@
+<div class="assist-result">
+    {% if let Some(note) = note %}<p class="assist-note">{{ note }}</p>{% endif %}
+    {% for s in suggestions %}
+    <div class="assist-suggestion">
+        <button type="button" class="assist-use"
+                data-fill-target="{{ fill_target }}" data-fill-value="{{ s.label }}"
+                {% if fill_append %}data-fill-append="1"{% endif %}>Use</button>
+        <code class="assist-label">{{ s.label }}</code>
+        {% if let Some(url) = s.url %}<a href="{{ url }}" data-docs-link="{{ url }}" class="citation" title="Open in the docs panel">cite</a>{% endif %}
+        <span class="assist-reason">{{ s.reason }}</span>
+    </div>
+    {% else %}
+    {% if note.is_none() %}<p class="assist-note">No suggestions — try rephrasing, or fill the field manually.</p>{% endif %}
+    {% endfor %}
+</div>

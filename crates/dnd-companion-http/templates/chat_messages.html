@@ -1,0 +1,14 @@
+{% for m in messages %}
+<div class="chat-msg chat-msg-{{ m.role }}" data-message-id="{{ m.id }}">
+    <div class="chat-msg-role">{{ m.role }}</div>
+    <div class="chat-msg-content">{% for seg in m.segments %}{% if seg.is_link() %}<a href="{{ seg.url() }}" data-docs-link="{{ seg.url() }}" class="citation" title="Open in the docs panel">{{ seg.label() }}</a>{% else %}{{ seg.text() }}{% endif %}{% endfor %}</div>
+    {% for t in m.tools %}
+    <div class="chat-tool {% if t.ok %}ok{% else %}err{% endif %}">⚙ {{ t.name }}{% if !t.ok %} — failed{% endif %}</div>
+    {% endfor %}
+    {% for p in m.proposals %}
+    {% include "proposal_card.html" %}
+    {% endfor %}
+</div>
+{% else %}
+<p class="chat-empty">No messages yet — ask about a rule (e.g. “how does grappling work?”) or your sheet.</p>
+{% endfor %}

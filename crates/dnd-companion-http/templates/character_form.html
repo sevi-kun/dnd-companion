@@ -62,11 +62,23 @@
             <fieldset>
                 <legend>Origin</legend>
                 <label>Species (name|source, optional) <input type="text" name="species" value="{{ species }}" maxlength="161" placeholder="elf|phb"></label>
+                {% if is_new %}<button type="button" class="assist-btn" hx-post="/wizard/assist"
+                    hx-vals="js:{step:'species', ruleset: window.dndRuleset(), name: window.dndField('name'), context: window.assistContext()}"
+                    hx-target="#assist-species" hx-swap="innerHTML" title="Grounded suggestions with citations (you confirm each)">✨ Ask AI</button>
+                <div id="assist-species" class="assist-box"></div>{% endif %}
                 <label>Background (name|source, optional) <input type="text" name="background" value="{{ background }}" maxlength="161" placeholder="sage|phb"></label>
+                {% if is_new %}<button type="button" class="assist-btn" hx-post="/wizard/assist"
+                    hx-vals="js:{step:'background', ruleset: window.dndRuleset(), name: window.dndField('name'), context: window.assistContext()}"
+                    hx-target="#assist-background" hx-swap="innerHTML" title="Grounded suggestions with citations (you confirm each)">✨ Ask AI</button>
+                <div id="assist-background" class="assist-box"></div>{% endif %}
             </fieldset>
 
             <fieldset>
                 <legend>Classes (multiclass sums levels; max total 20)</legend>
+                {% if is_new %}<button type="button" class="assist-btn" hx-post="/wizard/assist"
+                    hx-vals="js:{step:'class', ruleset: window.dndRuleset(), name: window.dndField('name'), context: window.assistContext()}"
+                    hx-target="#assist-class" hx-swap="innerHTML" title="Grounded suggestions with citations (you confirm each)">✨ Ask AI</button>
+                <div id="assist-class" class="assist-box"></div>{% endif %}
                 <table class="form-table">
                     <thead><tr><th>Class (name|source)</th><th>Level</th><th>Subclass (optional)</th></tr></thead>
                     <tbody>
@@ -123,6 +135,10 @@
             <fieldset>
                 <legend>Spells &amp; features (one name|source per line)</legend>
                 <label>Spells <textarea name="spells" rows="4" maxlength="65536" placeholder="fireball|phb">{{ spells }}</textarea></label>
+                {% if is_new %}<button type="button" class="assist-btn" hx-post="/wizard/assist"
+                    hx-vals="js:{step:'spells', ruleset: window.dndRuleset(), name: window.dndField('name'), context: window.assistContext()}"
+                    hx-target="#assist-spells" hx-swap="innerHTML" title="Grounded suggestions with citations (you confirm each)">✨ Ask AI</button>
+                <div id="assist-spells" class="assist-box"></div>{% endif %}
                 <label>Features <textarea name="features" rows="3" maxlength="65536">{{ features }}</textarea></label>
             </fieldset>
 
