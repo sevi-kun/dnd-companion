@@ -474,7 +474,10 @@ fn collect_text(value: &serde_json::Value, out: &mut String, budget: &mut usize,
             if let Some(serde_json::Value::String(name)) = map.get("name")
                 && !name.is_empty()
             {
-                push_bounded(out, budget, name);
+                // Entry headings routinely carry rendering tags (e.g.
+                // "Fire Breath {@recharge 5}"); strip them like the rest
+                // of the prose (review finding #39).
+                push_bounded(out, budget, &tags::strip_tags(name));
             }
             for key in [
                 "entries",
