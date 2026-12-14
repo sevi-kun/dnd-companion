@@ -233,13 +233,15 @@ CREATE TABLE rules_entities (
     UNIQUE (ruleset, entity_type, name, source)
 );
 
+CREATE INDEX idx_rules_entities_ruleset ON rules_entities(ruleset);
+
 CREATE VIRTUAL TABLE rules_entities_fts USING fts5(
     name, source, plain_text,
     content='rules_entities', content_rowid='id', tokenize='porter unicode61'
 );
 -- kept in sync by the re-index command (M3 decision: full rebuild; re-index is the only writer)
 
-CREATE TABLE rules_embeddings (            -- present only when embeddings are enabled
+CREATE TABLE rules_embeddings (            -- created always; written only when embeddings are enabled (M4)
     entity_id INTEGER PRIMARY KEY REFERENCES rules_entities(id) ON DELETE CASCADE,
     model     TEXT NOT NULL,
     dims      INTEGER NOT NULL,
@@ -255,6 +257,8 @@ CREATE TABLE index_runs (
     finished_at  TEXT,
     status       TEXT NOT NULL              -- running | ok | failed
 );
+
+CREATE INDEX idx_index_runs_ruleset ON index_runs(ruleset, id);
 ```
 
 `index_runs` powers the admin status view (counts, last build) and the M6
