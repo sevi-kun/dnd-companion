@@ -151,16 +151,53 @@ button[aria-pressed="true"] {
 
 .layout {
     flex: 1;
-    display: grid;
-    grid-template-columns: 1fr 0fr 0fr;
+    display: flex;
     gap: 0.5rem;
-    padding: 0.5rem;
+    padding: 0;
     min-height: 0;
 }
 
-.layout.notes-open { grid-template-columns: 1fr 0fr 24rem; }
-.layout.docs-open { grid-template-columns: minmax(14rem, 1fr) 32rem 0fr; }
-.layout.docs-open.notes-open { grid-template-columns: minmax(10rem, 1fr) 28rem 22rem; }
+/* The sheet pane is the flexible main area; the side panels are docked
+   (issue #62: flush to the viewport edge, no gaps). Panels pinned to the
+   left reorder ahead of the sheet via the pinned-left order. */
+.sheet-pane {
+    flex: 1 1 auto;
+    margin: 0.5rem;
+    min-width: 14rem;
+}
+.side-panel {
+    flex: 0 0 auto;
+    width: 24rem;
+}
+#docs-panel { width: 32rem; }
+.side-panel.pinned-left { order: -2; }
+.side-panel.pinned-right {
+    margin-right: 0; /* flush to the viewport edge */
+    border-right: none;
+    border-radius: var(--radius) 0 0 var(--radius);
+}
+.side-panel.pinned-left {
+    margin-left: 0; /* flush to the viewport edge */
+    border-left: none;
+    border-radius: 0 var(--radius) var(--radius) 0;
+}
+/* Both panels on the same side stack side-by-side (docs keeps the outer
+   edge via its DOM order); nothing extra needed. */
+/* Edge drag-resize handle (issue #62): a grab strip on the inner edge. */
+.panel-drag-handle {
+    position: absolute;
+    top: 3rem; /* below the panel header */
+    bottom: 0;
+    width: 7px;
+    cursor: ew-resize;
+    z-index: 4;
+}
+.pinned-right .panel-drag-handle { left: -4px; }
+.pinned-left .panel-drag-handle { right: -4px; }
+.panel-drag-handle:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+}
 
 .pane {
     position: relative; /* offline overlays position against the panel */
