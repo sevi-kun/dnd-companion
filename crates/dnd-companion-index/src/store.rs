@@ -445,11 +445,13 @@ pub fn sanitize_fts_query(raw: &str) -> Option<String> {
     let raw: String = raw.chars().take(MAX_QUERY_CHARS + 1).collect();
     let mut terms: Vec<String> = Vec::new();
     for token in raw.split(|c: char| !c.is_alphanumeric()) {
-        if token.is_empty() || token.len() > MAX_TERM_LEN {
+        if token.is_empty() || token.chars().count() < 2 || token.len() > MAX_TERM_LEN {
             continue;
         }
         // Terms are alphanumeric-only; quotes keep FTS5 keywords such as
-        // a literal "NOT" from being parsed as operators.
+        // a literal "NOT" from being parsed as operators. Single-character
+        // tokens are dropped: they are near-useless for rules search and
+        // a padded query of them would burn the MAX_TERMS budget.
         terms.push(format!("\"{token}\"*"));
         if terms.len() == MAX_TERMS {
             break;

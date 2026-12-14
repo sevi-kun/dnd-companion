@@ -384,14 +384,26 @@ async fn search_sanitizes_fts_syntax_safely() {
     );
     assert_eq!(
         store::sanitize_fts_query("\"\"\" OR NEAR(a b)\""),
-        Some("\"OR\"* \"NEAR\"* \"a\"* \"b\"*".to_string())
+        Some("\"OR\"* \"NEAR\"*".to_string()),
+        "single-character tokens are dropped"
     );
     assert_eq!(
         store::sanitize_fts_query("a-b:c"),
-        Some("\"a\"* \"b\"* \"c\"*".to_string())
+        None,
+        "nothing survives once 1-char tokens are dropped"
+    );
+    assert_eq!(
+        store::sanitize_fts_query("dc 17"),
+        Some("\"dc\"* \"17\"*".to_string()),
+        "2-char tokens are kept"
     );
     assert_eq!(store::sanitize_fts_query("|||"), None);
     assert_eq!(store::sanitize_fts_query(""), None);
+    assert_eq!(
+        store::sanitize_fts_query("a a a a a a a a a a a"),
+        None,
+        "a padded worst-case query of single letters sanitizes to no terms"
+    );
 
     let (pool, _dir) = test_pool().await;
     reindex(&pool, &fixture_providers(), false).await.unwrap();
