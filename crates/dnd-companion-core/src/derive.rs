@@ -5,9 +5,10 @@
 //!
 //! Ruleset differences encoded here (2014 vs 2024), all sourced from the
 //! PHB of the respective edition:
-//! - half-caster spell-slot progression: 2014 paladin/ranger start casting
-//!   at class level 2 with caster level `floor(level/2)`; 2024 they start at
-//!   level 1 with caster level `ceil(level/2)`;
+//! - half-caster spell-slot progression: both editions' PHB class tables use
+//!   `ceil(level/2)`; 2014 additionally grants no casting below class level 2
+//!   (the `floor(level/2)` rounding belongs to the *multiclass* combination
+//!   rule, not the class tables — see [`multiclass_half_level`]);
 //! - carrying: both editions use capacity `15 × STR`, but 2014 has
 //!   encumbrance thresholds (`5 × STR`, `10 × STR`) while 2024 drops
 //!   encumbrance and adds lifting/dragging at `30 × STR`.
@@ -116,10 +117,22 @@ pub const FULL_CASTER_SLOTS: [[u32; 9]; 20] = [
     [4, 3, 3, 3, 3, 2, 2, 1, 1],
 ];
 
-/// Half-caster level for a class level, per ruleset: 2014 floors (and
-/// grants no casting below class level 2 → 0), 2024 ceils (casting from
-/// level 1).
+/// Half-caster level for a class level, per the PHB class tables: both
+/// editions use `ceil(level/2)`; 2014 additionally grants no casting below
+/// class level 2 (→ 0). (The multiclass combination rounds half-caster
+/// levels down in 2014 — a different rule, see [`multiclass_half_level`].)
 pub fn half_caster_level(ruleset: Ruleset, class_level: u8) -> u8 {
+    match ruleset {
+        Ruleset::V2014 if class_level < 2 => 0,
+        _ => class_level.div_ceil(2),
+    }
+}
+
+/// A half-caster's contribution to the *combined multiclass* caster
+/// level: 2014 rounds down, 2024 rounds up (PHB multiclass spellcasting
+/// rule — distinct from the single-class class tables in
+/// [`half_caster_level`]).
+pub fn multiclass_half_level(ruleset: Ruleset, class_level: u8) -> u8 {
     match ruleset {
         Ruleset::V2014 => class_level / 2,
         Ruleset::V2024 => class_level.div_ceil(2),
@@ -367,51 +380,54 @@ mod tests {
 
     #[test]
     fn half_caster_progression_differs_by_ruleset() {
-        // 2014 paladin: no slots at level 1; floor(level/2) afterwards.
-        // 2024 paladin: casting from level 1; ceil(level/2).
-        for level in [1u8, 2, 3, 4, 5, 9] {
-            let mut p14 = sheet_2014();
-            p14.classes.push(ClassEntry {
+        // PHB class tables: both editions use ceil(level/2); 2014 grants no
+        // casting below class level 2. Values verified against the 2014 PHB
+        // paladin/ranger tables and the (identical-from-2-on) 2024 tables.
+        let phb_2014: [(u8, [u32; 9]); 5] = [
+            (2, [2, 0, 0, 0, 0, 0, 0, 0, 0]),
+            (3, [3, 0, 0, 0, 0, 0, 0, 0, 0]),
+            (5, [4, 2, 0, 0, 0, 0, 0, 0, 0]),
+            (9, [4, 3, 2, 0, 0, 0, 0, 0, 0]),
+            (17, [4, 3, 3, 3, 1, 0, 0, 0, 0]),
+        ];
+        for (level, want) in phb_2014 {
+            let mut p = sheet_2014();
+            p.classes.push(ClassEntry {
                 class: RuleRef::parse("paladin|phb").unwrap(),
                 level,
                 subclass: None,
             });
+            assert_eq!(
+                derive(&p).spell_slots,
+                want,
+                "2014 paladin level {level} must match the PHB table"
+            );
+            assert_eq!(
+                class_slots(
+                    Ruleset::V2014,
+                    &RuleRef::parse("paladin|phb").unwrap(),
+                    level
+                ),
+                want
+            );
+            // 2024: identical from class level 2 on, plus casting at level 1.
             let mut p24 = Sheet::empty(Ruleset::V2024, "P");
             p24.classes.push(ClassEntry {
                 class: RuleRef::parse("paladin|phb").unwrap(),
                 level,
                 subclass: None,
             });
-            let s14 = derive(&p14).spell_slots;
-            let s24 = derive(&p24).spell_slots;
-            assert_eq!(
-                s14,
-                class_slots(
-                    Ruleset::V2014,
-                    &RuleRef::parse("paladin|phb").unwrap(),
-                    level
-                )
-            );
-            assert_eq!(
-                s24,
-                class_slots(
-                    Ruleset::V2024,
-                    &RuleRef::parse("paladin|phb").unwrap(),
-                    level
-                )
-            );
-            if level == 1 {
-                assert_eq!(s14, [0; 9], "2014 paladin has no slots at 1st");
-                assert_eq!(s24[0], 2, "2024 paladin has 2 first-level slots at 1st");
-            }
-            if level == 5 {
-                // 2014: floor(5/2)=2 -> caster level 2 -> [3] first-level slots.
-                assert_eq!(s14[0], 3);
-                // 2024: ceil(5/2)=3 -> caster level 3 -> [4, 2].
-                assert_eq!(s24[0], 4);
-                assert_eq!(s24[1], 2);
-            }
+            assert_eq!(derive(&p24).spell_slots, want, "2024 paladin level {level}");
         }
+        // 2014 level 1: no casting yet (gate), 2024 level 1: 2 x 1st-level.
+        assert_eq!(
+            class_slots(Ruleset::V2014, &RuleRef::parse("paladin|phb").unwrap(), 1),
+            [0; 9]
+        );
+        assert_eq!(
+            class_slots(Ruleset::V2024, &RuleRef::parse("paladin|phb").unwrap(), 1)[0],
+            2
+        );
         // exact spot checks
         assert_eq!(
             class_slots(Ruleset::V2014, &RuleRef::parse("ranger|phb").unwrap(), 2)[0],
@@ -423,7 +439,7 @@ mod tests {
         );
         assert_eq!(
             class_slots(Ruleset::V2014, &RuleRef::parse("ranger|phb").unwrap(), 3)[0],
-            2
+            3
         );
         assert_eq!(
             class_slots(Ruleset::V2024, &RuleRef::parse("ranger|phb").unwrap(), 3)[0],
@@ -435,8 +451,12 @@ mod tests {
         );
         assert_eq!(
             class_slots(Ruleset::V2014, &RuleRef::parse("ranger|phb").unwrap(), 5),
-            [3, 0, 0, 0, 0, 0, 0, 0, 0]
+            [4, 2, 0, 0, 0, 0, 0, 0, 0]
         );
+        // the multiclass rounding rule is a different function
+        assert_eq!(multiclass_half_level(Ruleset::V2014, 5), 2);
+        assert_eq!(multiclass_half_level(Ruleset::V2024, 5), 3);
+        assert_eq!(half_caster_level(Ruleset::V2014, 5), 3);
     }
 
     #[test]
