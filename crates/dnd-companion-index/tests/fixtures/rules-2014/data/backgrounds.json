@@ -1,0 +1,13 @@
+{
+	"background": [
+		{
+			"name": "Fixture Background",
+			"source": "TEST",
+			"page": 61,
+			"entries": [
+				"You craft a set of skills rooted in an invented past.",
+				"{@note See the section on {@book Customizing a Background|PHB|4|Customizing a Background} in the {@book Player's Handbook|PHB} for more information.}"
+			]
+		}
+	]
+}
