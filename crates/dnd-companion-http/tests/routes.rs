@@ -738,3 +738,82 @@ async fn dashboard_controls_are_wired() {
     // id, an hx-*, or a form context.
     assert!(!body.contains("disabled>M5"), "labeled-deferral leftovers");
 }
+
+// Finding #66: the raw-backslash prefix escape (live-proven by the review
+// against the real SilverBullet 3.0.1 — `GET /notes/..\..\.instance`
+// returned SB's root instance JSON). Pinned here against a wiremock
+// upstream: the jail must fail closed BEFORE any request leaves, for the
+// raw form, the %5C form, and the plain ../ control.
+#[tokio::test]
+async fn proxy_backslash_escape_never_reaches_upstream() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("upstream reached"))
+        .mount(&server)
+        .await;
+
+    let mut settings = base_settings();
+    settings.notes_url = Url::parse(&format!("{}/notes", server.uri())).unwrap();
+    let app = test_app_with(settings).await;
+    create_owner(&app, "meridia").await;
+    let session_cookie = login(&app, "meridia", STRONG_PASSWORD).await;
+
+    // The reviewer's live proof, verbatim (raw backslashes in the URI).
+    let (status, _, body) = send(
+        &app,
+        "GET",
+        "/notes/..\\..\\.instance",
+        &[("cookie", &session_cookie)],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "raw-backslash escape must fail closed, got body: {body}"
+    );
+    // The percent-encoded variant must land in the same rejection — the
+    // jail must not lean on the upstream's own parsing.
+    let (status, _, _) = send(
+        &app,
+        "GET",
+        "/notes/..%5C..%5C.instance",
+        &[("cookie", &session_cookie)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "%5C variant");
+    // The plain ../ control.
+    let (status, _, _) = send(
+        &app,
+        "GET",
+        "/notes/../../.instance",
+        &[("cookie", &session_cookie)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "../ control");
+
+    // No request may have left for the upstream (count = 0).
+    let received = server.received_requests().await.unwrap_or_default();
+    assert!(
+        received.is_empty(),
+        "no upstream request expected, got {} ({received:?})",
+        received.len()
+    );
+
+    // Control: normal panel traffic through the proxy still works.
+    let (status, _, body) = send(
+        &app,
+        "GET",
+        "/notes/.instance",
+        &[("cookie", &session_cookie)],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "normal proxy traffic must still work"
+    );
+    assert_eq!(body, "upstream reached");
+}
