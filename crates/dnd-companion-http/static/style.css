@@ -163,6 +163,7 @@ button[aria-pressed="true"] {
 .layout.docs-open.notes-open { grid-template-columns: minmax(10rem, 1fr) 28rem 22rem; }
 
 .pane {
+    position: relative; /* offline overlays position against the panel */
     min-width: 0;
     min-height: 0;
     background: var(--bg-panel);
@@ -497,6 +498,48 @@ iframe {
     z-index: 20;
     margin: 0;
 }
+
+/* Offline overlay for the server-dependent panels (spec §7.1). */
+.panel-offline {
+    position: absolute;
+    inset: 0;
+    top: 3rem; /* below the panel header */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 1.5rem;
+    background: var(--bg, #14161a);
+    color: var(--fg, #d8dce2);
+    z-index: 5;
+}
+
+/* Note-write proposal cards (M5 approval gate). */
+.note-proposal-card .note-diff {
+    max-height: 18rem;
+    overflow: auto;
+    font-size: 0.8rem;
+    line-height: 1.35;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: rgba(127, 127, 127, 0.08);
+    border: 1px solid rgba(127, 127, 127, 0.25);
+    border-radius: 6px;
+    padding: 0.5rem 0.65rem;
+    margin: 0.35rem 0;
+}
+.note-proposal-card .diff-add { color: #7fd18c; }
+.note-proposal-card .diff-remove { color: #e08c8c; }
+.code-chip {
+    font-family: ui-monospace, monospace;
+    font-size: 0.78rem;
+    background: rgba(127, 127, 127, 0.12);
+    border-radius: 6px;
+    padding: 0.1rem 0.45rem;
+}
+.chat-pending-notes { padding: 0.25rem 0.75rem 0.5rem; }
+.chat-pending-notes h3 { font-size: 0.85rem; margin: 0.4rem 0; opacity: 0.8; }
+
 
 /* --- M2: forms (create/edit/import) ---------------------------------------- */
 
