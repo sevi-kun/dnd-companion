@@ -76,11 +76,40 @@ pub async fn proxy(State(state): State<AppState>, req: Request) -> Response {
         tracing::warn!(%err, suffix = %split.suffix, "rejected proxy path");
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let prefix = split.prefix;
     match proxy_inner(state, req, split).await {
         Ok(response) => response,
         Err(err) => {
             tracing::error!(%err, "reverse proxy request failed");
-            StatusCode::BAD_GATEWAY.into_response()
+            // A friendly state instead of a raw 502 inside the iframe
+            // (issue #63): the docs/notes panels show what to do when the
+            // proxied backend is down.
+            let prefix_label = match prefix {
+                "/docs/2014" => "The 5e.tools 2014 backend",
+                "/docs/2024" => "The 5e.tools 2024 backend",
+                _ => "The SilverBullet notes backend",
+            };
+            let body = format!(
+                "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<title>Backend not running — dnd-companion</title>\
+<style>body{{font-family:system-ui,sans-serif;background:#14161b;color:#d8dce2;\
+display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}}\
+main{{max-width:32rem;padding:2rem;text-align:center}}</style></head>\
+<body><main><h1>Backend not running</h1>\
+<p>{prefix_label} is not reachable.</p>\
+<p>Start the full local stack with <code>just dev</code> (or check the \
+container's health on the deployment host).</p>\
+<p><a href=\".\" style=\"color:#8ab4d8\">Retry</a></p></main></body></html>"
+            );
+            (
+                StatusCode::BAD_GATEWAY,
+                [(
+                    axum::http::header::CONTENT_TYPE,
+                    axum::http::HeaderValue::from_static("text/html; charset=utf-8"),
+                )],
+                body,
+            )
+                .into_response()
         }
     }
 }
