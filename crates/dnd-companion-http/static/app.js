@@ -20,7 +20,7 @@
     const state = {
         docs: { open: false, edition: "2024", editionPinned: false, width: null, url: {} },
         notes: { open: false, width: null, url: null },
-        chat: { open: false },
+        chat: { open: false, x: null, y: null, w: null, h: null, width: null },
     };
 
     function loadState() {
@@ -61,7 +61,34 @@
         setEdition(currentEdition(), false);
         if (state.docs.width) applyWidth("docs-panel", state.docs.width);
         if (state.notes.width) applyWidth("notes-panel", state.notes.width);
+        applyChatGeom();
     }
+
+    // Floating chat window geometry (M4): persisted in the same
+    // localStorage state; applied to the fixed-position panel.
+    function applyChatGeom() {
+        const panel = $("chat-panel");
+        if (!panel) return;
+        if (state.chat.w) panel.style.width = state.chat.w + "px";
+        if (state.chat.h) panel.style.height = state.chat.h + "px";
+        if (state.chat.x !== null && state.chat.y !== null) {
+            panel.style.left = state.chat.x + "px";
+            panel.style.top = state.chat.y + "px";
+            panel.style.right = "auto";
+            panel.style.bottom = "auto";
+        }
+    }
+
+    // Called by chat.js on drag/resize; merges + saves + applies.
+    window.dndChatGeom = function (patch) {
+        Object.assign(state.chat, patch);
+        if (patch.w === undefined && patch.h === undefined) state.chat.width = null;
+        applyChatGeom();
+        saveState();
+    };
+
+    // Called by chat.js to close the panel from its own header button.
+    window.dndSetPanel = function (name, open) { setPanel(name, open); };
 
     // The docs edition: the user's pinned choice wins; otherwise the active
     // character's ruleset (body[data-docs-edition], updated on sheetChanged).
@@ -89,6 +116,7 @@
         if (open && name === "notes") {
             $("notes-frame").src = notesUrl();
         }
+        if (open && name === "chat" && window.dndChat) window.dndChat.load();
         saveState();
     }
 
@@ -475,6 +503,60 @@
         });
     }
 
+    // --- M4: citation deep links + wizard assist fill ---------------------------
+    //
+    // Citation links (server-rendered, index-resolved) and assist "Use"
+    // buttons are handled by delegation so they work in any injected
+    // partial (chat messages, assist results).
+
+    document.addEventListener("click", (event) => {
+        const link = event.target.closest("[data-docs-link]");
+        if (link) {
+            // Deep link into the docs panel: same-origin /docs/ paths only.
+            const href = link.getAttribute("data-docs-link") || "";
+            if (href.startsWith("/docs/")) {
+                event.preventDefault();
+                if (!state.docs.open) setPanel("docs", true);
+                $("docs-frame").src = href;
+            }
+            return;
+        }
+        const use = event.target.closest("[data-fill-target]");
+        if (use) {
+            event.preventDefault();
+            const target = use.getAttribute("data-fill-target");
+            const value = use.getAttribute("data-fill-value") || "";
+            const el = document.querySelector('[name="' + target + '"]');
+            if (!el) return;
+            if (use.hasAttribute("data-fill-append") && el.tagName === "TEXTAREA") {
+                el.value = el.value ? el.value.replace(/\n+$/, "") + "\n" + value : value;
+            } else {
+                el.value = value;
+            }
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+    });
+
+    // Helpers used by the wizard assist buttons' hx-vals (htmx js: values).
+    window.dndRuleset = function () {
+        const checked = document.querySelector('input[name="ruleset"]:checked');
+        return (checked && checked.value) || "2024";
+    };
+    window.dndField = function (name) {
+        const el = document.querySelector('[name="' + name + '"]');
+        return el ? el.value : "";
+    };
+    window.assistContext = function () {
+        const parts = [];
+        const species = window.dndField("species");
+        const background = window.dndField("background");
+        const classRef = document.querySelector('[name="class_ref"]');
+        if (species) parts.push("species=" + species);
+        if (background) parts.push("background=" + background);
+        if (classRef && classRef.value) parts.push("class=" + classRef.value);
+        return parts.join(", ");
+    };
+
     // --- Wiring -------------------------------------------------------------
 
     function wire() {
@@ -499,7 +581,12 @@
                 const current = panel.getBoundingClientRect().width;
                 const next = Math.max(240, Math.min(760, current + delta));
                 panel.style.width = next + "px";
-                state[button.dataset.target === "docs-panel" ? "docs" : "notes"].width = next;
+                if (button.dataset.target === "chat-panel") {
+                    state.chat.width = next;
+                    state.chat.w = next;
+                } else {
+                    state[button.dataset.target === "docs-panel" ? "docs" : "notes"].width = next;
+                }
                 saveState();
             });
         }

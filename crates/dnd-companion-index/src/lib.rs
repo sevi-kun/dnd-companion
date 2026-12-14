@@ -16,6 +16,8 @@
 //! `rules_embeddings` table; with the flag off the index is FTS5-only
 //! and degrades gracefully (the table simply stays empty).
 
+pub mod ai_port;
+pub mod embed;
 pub mod entity;
 pub mod hash;
 pub mod provider;
@@ -39,10 +41,13 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+pub use ai_port::{AI_SEARCH_LIMIT, EmbeddingSearch, IndexRulesSearch};
+pub use embed::{DEFAULT_BATCH, EmbedError, EmbedReport, EmbeddingWriter, MAX_DIMS};
 pub use entity::{ExtractedEntity, MAX_ENTITY_NAME, MAX_ENTITY_SOURCE};
 pub use provider::{ProviderError, SourceProvider};
 pub use store::{
     IndexedEntity, ReindexReport, RulesetReport, RulesetStatus, RunRow, SearchHit, StoreError,
+    VectorHit, get_by_ref_ci, vector_search,
 };
 
 /// Re-export of the one-call re-index (the manual command the app CLI,

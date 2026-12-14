@@ -38,7 +38,7 @@ anyhow = "1"
 argon2 = "0.6"
 getrandom = { version = "0.3", features = ["std"] }
 sha2 = "0.11"
-reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["stream", "json"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
@@ -49,3 +49,10 @@ tower = "0.5"
 # terminal; piped stdin keeps the old line-read behavior. Recorded in
 # docs/SESSIONS/M2.md (M1 deferred item).
 rpassword = "7"
+# M4: object-safe boxed futures/streams for the `LlmClient` and tool-executor
+# ports in dnd-companion-ai (async fn in traits is not dyn-compatible, and
+# pulling in `async-trait` for one trait is not worth it). Already in the
+# lockfile transitively; recorded in docs/SESSIONS/M4.md.
+futures = "0.3"
+# M4: wrap the SSE channel receiver into a Stream for axum's Sse responder.
+tokio-stream = "0.1"

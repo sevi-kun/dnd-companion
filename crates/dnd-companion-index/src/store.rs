@@ -312,6 +312,18 @@ pub async fn reindex(
         // 4. Transactional rebuild: delete this ruleset's entities, insert
         // the fresh ones (plain SQL, runtime-checked; `Query::bind`
         // consumes the query, so it is built per row).
+        //
+        // The embeddings rows are cleared explicitly first (M4 seam: a
+        // rebuild changes rowids, so stale vectors must not survive; the
+        // FK's ON DELETE CASCADE would also cover this, but the explicit
+        // delete keeps the invariant independent of pragma state).
+        sqlx::query(
+            "DELETE FROM rules_embeddings WHERE entity_id IN
+             (SELECT id FROM rules_entities WHERE ruleset = ?)",
+        )
+        .bind(ruleset.as_str())
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("DELETE FROM rules_entities WHERE ruleset = ?")
             .bind(ruleset.as_str())
             .execute(&mut *tx)
@@ -657,4 +669,141 @@ pub async fn status(pool: &sqlx::SqlitePool) -> Result<Vec<RulesetStatus>, Store
     }
     out.sort_by_key(|s| s.ruleset.as_str());
     Ok(out)
+}
+
+/// Case-insensitive variant of [`get_by_ref`] for **citation resolution
+/// only** (M4): the LLM emits `[Name|source]` strings whose case may differ
+/// from the stored row (5etools stores `PHB`, sheets use `phb`). Sheet refs
+/// keep using the exact [`get_by_ref`]; citations use this. `COLLATE
+/// NOCASE` is ASCII-only, matching the hash encoder's folding. Bounded like
+/// `get_by_ref`.
+pub async fn get_by_ref_ci(
+    pool: &sqlx::SqlitePool,
+    ruleset: Ruleset,
+    name: &str,
+    source: &str,
+) -> Result<Vec<IndexedEntity>, StoreError> {
+    if name.is_empty() || source.is_empty() || name.len() > 512 || source.len() > 128 {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT ruleset, entity_type, name, source, page_ref, hash_path, plain_text
+         FROM rules_entities
+         WHERE ruleset = ? AND name = ? COLLATE NOCASE AND source = ? COLLATE NOCASE
+         -- Exact (BINARY) matches sort first, so a case-exact row can never
+         -- lose to a case-variant of another entity type (review #50).
+         ORDER BY (name = ? COLLATE BINARY) DESC, (source = ? COLLATE BINARY) DESC, entity_type
+         LIMIT 8",
+    )
+    .bind(ruleset.as_str())
+    .bind(name)
+    .bind(source)
+    .bind(name)
+    .bind(source)
+    .fetch_all(pool)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let ruleset_str: String = row.get("ruleset");
+        let Some(parsed_ruleset) = Ruleset::parse(&ruleset_str) else {
+            return Err(StoreError::Db(sqlx::Error::Configuration(
+                format!("corrupt ruleset in rules_entities: {ruleset_str}").into(),
+            )));
+        };
+        out.push(IndexedEntity {
+            ruleset: parsed_ruleset,
+            entity_type: row.get("entity_type"),
+            name: row.get("name"),
+            source: row.get("source"),
+            page_ref: row.get("page_ref"),
+            hash_path: row.get("hash_path"),
+            plain_text: row.get("plain_text"),
+        });
+    }
+    Ok(out)
+}
+
+/// One vector-search hit: the search-hit fields plus the cosine score.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VectorHit {
+    pub ruleset: Ruleset,
+    pub entity_type: String,
+    pub name: String,
+    pub source: String,
+    pub page_ref: String,
+    pub hash_path: String,
+    pub score: f64,
+}
+
+/// Vector search over `rules_embeddings` (ADR-003 embeddings seam, M4):
+/// cosine similarity computed in Rust over the rows of one ruleset. Rows
+/// whose dimension does not match the query (model changed) are skipped.
+/// `limit` is server-capped like `search`.
+pub async fn vector_search(
+    pool: &sqlx::SqlitePool,
+    ruleset: Ruleset,
+    query: &[f32],
+    limit: u64,
+) -> Result<Vec<VectorHit>, StoreError> {
+    let limit = limit.clamp(1, 20);
+    if query.is_empty() || query.len() > 4096 || query.iter().any(|f| !f.is_finite()) {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        "SELECT e.ruleset, e.entity_type, e.name, e.source, e.page_ref, e.hash_path, v.vector
+         FROM rules_embeddings v
+         JOIN rules_entities e ON e.id = v.entity_id
+         WHERE e.ruleset = ?",
+    )
+    .bind(ruleset.as_str())
+    .fetch_all(pool)
+    .await?;
+    let mut scored: Vec<VectorHit> = Vec::new();
+    for row in rows {
+        let blob: Vec<u8> = row.get("vector");
+        if !blob.len().is_multiple_of(4) {
+            continue;
+        }
+        let (chunks, rest) = blob.as_chunks::<4>();
+        debug_assert!(rest.is_empty());
+        let vec: Vec<f32> = chunks.iter().map(|c| f32::from_le_bytes(*c)).collect();
+        if vec.len() != query.len() {
+            continue; // model/dims changed since indexing; skip
+        }
+        let score = cosine(query, &vec);
+        let ruleset_str: String = row.get("ruleset");
+        let Some(rs) = Ruleset::parse(&ruleset_str) else {
+            return Err(StoreError::Db(sqlx::Error::Configuration(
+                format!("corrupt ruleset in rules_entities: {ruleset_str}").into(),
+            )));
+        };
+        scored.push(VectorHit {
+            ruleset: rs,
+            entity_type: row.get("entity_type"),
+            name: row.get("name"),
+            source: row.get("source"),
+            page_ref: row.get("page_ref"),
+            hash_path: row.get("hash_path"),
+            score,
+        });
+    }
+    scored.sort_by(|a, b| b.score.total_cmp(&a.score));
+    scored.truncate(limit as usize);
+    Ok(scored)
+}
+
+/// Cosine similarity of two equal-length finite vectors (empty → 0.0).
+fn cosine(a: &[f32], b: &[f32]) -> f64 {
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb = 0.0f64;
+    for (x, y) in a.iter().zip(b.iter()) {
+        dot += (*x as f64) * (*y as f64);
+        na += (*x as f64) * (*x as f64);
+        nb += (*y as f64) * (*y as f64);
+    }
+    if na == 0.0 || nb == 0.0 {
+        return 0.0;
+    }
+    dot / (na.sqrt() * nb.sqrt())
 }

@@ -43,6 +43,19 @@ printf 'choose-a-long-password\nchoose-a-long-password\n' \
 
 Accounts are invite-only (owner CLI; no registration route exists).
 
+### AI assistant (M4)
+
+The floating chat window (top bar “Chat”, or `C`) talks to the configured
+Ollama endpoint (`DND_LLM_ENDPOINT`/`DND_LLM_MODEL`; the browser never sees
+them — all AI traffic flows through the app). It is grounded in the rules
+index: answers cite `[Name|SOURCE]`, resolved against the index and rendered
+as deep links that open the docs panel. Sheet changes are proposed as
+diffs and applied only after explicit approval (never automatically). If
+the endpoint is down, the chat shows a clear offline state and the rest of
+the app is unaffected. Optional vector search over the index:
+`DND_LLM_EMBEDDINGS_ENABLED=true` (writes embeddings in the background;
+`dnd-companion embed` runs it synchronously; a re-index clears stale vectors).
+
 ### Distrobox setup (spec §5.6)
 
 Development happens inside a [distrobox](https://distrobox.it/) container on

@@ -1,0 +1,31 @@
+<div class="chat-header" id="chat-drag" title="Drag to move the chat window">
+    <span class="chat-status-dot {% if status.available %}online{% else %}offline{% endif %}"
+          id="chat-status-dot"
+          title="{% if status.available %}AI online{% if status.tools %} (tools){% else %} (no tool calling — rules injected directly){% endif %}{% else %}AI endpoint offline{% endif %} — model {{ status.model }}"></span>
+    <span class="chat-model">{{ status.model }}</span>
+    <label class="visually-hidden" for="chat-conversations">Conversation</label>
+    <select id="chat-conversations">
+        {% for c in conversations %}
+        <option value="{{ c.id }}" {% if c.active %}selected{% endif %}>{{ c.title }}</option>
+        {% endfor %}
+    </select>
+    <button type="button" id="chat-new" title="New conversation">+ New</button>
+    <input type="search" id="chat-search" placeholder="Search chat history…" maxlength="128" autocomplete="off">
+    <button type="button" class="panel-resize" data-target="chat-panel" data-delta="-40" title="Narrow chat">◀</button>
+    <button type="button" class="panel-resize" data-target="chat-panel" data-delta="40" title="Widen chat">▶</button>
+    <button type="button" class="panel-close" id="chat-close" aria-label="Close chat">✕</button>
+</div>
+{% if !status.available %}
+<p class="chat-offline" id="chat-offline" role="status">AI endpoint offline — messages will fail until it answers again. The rest of the app is unaffected.</p>
+{% endif %}
+<div class="chat-messages" id="chat-messages">
+    {% include "chat_messages.html" %}
+</div>
+<form id="chat-form" class="chat-form" autocomplete="off">
+    <label class="visually-hidden" for="chat-input">Message the assistant</label>
+    <input id="chat-input" type="text" maxlength="4000" required
+           placeholder="Ask about the rules or your sheet… (citations open the docs panel)">
+    <button type="submit" id="chat-send">Send</button>
+</form>
+<div id="chat-search-results" class="chat-search-results" hidden></div>
+<div class="chat-resize-handle" id="chat-resize" title="Drag to resize"></div>

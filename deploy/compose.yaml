@@ -5,6 +5,13 @@
 #
 # Placeholder host paths follow the README layout; ports default per the
 # documented conventions and can be overridden from .env.
+#
+# Mount-label rule: a host directory mounted by MORE THAN ONE container
+# gets the shared label :z (no per-container MCS categories — a :Z relabel
+# by the second container would lock the first out under SELinux
+# enforcing); single-container mounts (data, silverbullet-space) keep :Z.
+# The 5etools trees are mounted by both the nginx docs container and the
+# app (rules index), so they use :ro,z.
 
 version: "3.8"
 
@@ -19,7 +26,7 @@ services:
     ports:
       - "${DND_PORT_DOCS_2014:-8090}:80"
     volumes:
-      - /opt/dnd-companion/5etools-2014:/usr/share/nginx/html:ro,Z
+      - /opt/dnd-companion/5etools-2014:/usr/share/nginx/html:ro,z
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
       interval: 30s
@@ -34,7 +41,7 @@ services:
     ports:
       - "${DND_PORT_DOCS_2024:-8091}:80"
     volumes:
-      - /opt/dnd-companion/5etools-2024:/usr/share/nginx/html:ro,Z
+      - /opt/dnd-companion/5etools-2024:/usr/share/nginx/html:ro,z
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
       interval: 30s
@@ -94,8 +101,8 @@ services:
       # Rules-index sources (M3): read-only mounts of the 5e.tools clones
       # so the app can ingest them (paths per deploy/.env.example's
       # DND_RULES_SOURCES_* keys; spec §7.3 — the app never writes them).
-      - /opt/dnd-companion/5etools-2014:/srv/5etools-2014:ro,Z
-      - /opt/dnd-companion/5etools-2024:/srv/5etools-2024:ro,Z
+      - /opt/dnd-companion/5etools-2014:/srv/5etools-2014:ro,z
+      - /opt/dnd-companion/5etools-2024:/srv/5etools-2024:ro,z
     healthcheck:
       test: ["CMD", "dnd-companion", "healthcheck"]
       interval: 30s

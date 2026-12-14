@@ -209,14 +209,31 @@ CREATE TABLE chat_messages (
     seq             INTEGER NOT NULL,      -- ordering within the conversation
     role            TEXT NOT NULL CHECK (role IN ('system', 'user', 'assistant', 'tool')),
     content         TEXT NOT NULL,
-    citations_json  TEXT,                 -- [{name, source, ruleset, hashPath}]
+    citations_json  TEXT,                 -- [{name, source, ruleset, hashPath}] (index-resolved only)
     tool_json       TEXT,                  -- tool call / result records (size-capped)
     created_at      TEXT NOT NULL
 );
+
+-- M4: the server-side patch-approval gate. A `propose_sheet_patch` tool call
+-- only ever creates a `pending` row here; applying happens exclusively via
+-- the CSRF-protected approve route, through `core::patch::apply_patch` and
+-- `update_character_sheet_at_revision` (never auto-applied).
+CREATE TABLE chat_patch_proposals (
+    id              INTEGER PRIMARY KEY,
+    conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    message_id      INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
+    character_id    INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    base_revision   INTEGER NOT NULL,      -- sheet revision the proposal was validated against
+    patches_json    TEXT NOT NULL,         -- canonical SheetPatch JSON
+    summary         TEXT NOT NULL,
+    status          TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'applied', 'failed')),
+    created_at      TEXT NOT NULL,
+    decided_at      TEXT
+);
 ```
 
-History is searchable (SQL `LIKE` baseline; FTS5 over messages optional in
-M4). Everything is scoped by `user_id`.
+History is searchable (SQL `LIKE` baseline, `/chat/search`; FTS5 over
+messages optional). Everything is scoped by `user_id`.
 
 ### Rules index (spec §5.3; ADR-003)
 

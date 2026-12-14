@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+dnd-companion-ai = { path = "../dnd-companion-ai", version = "0.1.0" }
 dnd-companion-core = { path = "../dnd-companion-core", version = "0.1.0" }
 dnd-companion-index = { path = "../dnd-companion-index", version = "0.1.0" }
 argon2.workspace = true
@@ -25,10 +26,15 @@ sqlx.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
+tokio-stream.workspace = true
 tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+futures.workspace = true
 tower.workspace = true
+# M4 chat tests: the notes stub port + index port impl (already regular
+# deps via the lib; listed here so the integration tests can name them).
+dnd-companion-notes = { path = "../dnd-companion-notes", version = "0.1.0" }
 tokio = { workspace = true, features = ["io-util", "sync", "rt-multi-thread", "macros", "net"] }

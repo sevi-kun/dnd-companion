@@ -15,7 +15,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode};
 use dnd_companion_http::auth::{self, LoginRateLimiter};
-use dnd_companion_http::state::{AppState, HttpSettings, IndexSettings};
+use dnd_companion_http::state::{AiSettings, AppState, HttpSettings, IndexSettings};
 use dnd_companion_http::{CSRF_HEADER, LOGIN_CSRF_COOKIE, SESSION_COOKIE, router};
 use tower::ServiceExt;
 use url::Url;
@@ -62,6 +62,7 @@ async fn test_app_with(settings: HttpSettings) -> TestApp {
         settings,
         LoginRateLimiter::new(),
         IndexSettings::empty(),
+        AiSettings::offline("test-model"),
     )
     .unwrap();
     TestApp {
@@ -187,7 +188,8 @@ async fn unauthenticated_routes_redirect_or_401() {
     let (status, _, body) = send(&app, "GET", "/healthz", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"status\":\"ok\""));
-    for path in ["/static/style.css", "/sw.js", "/login"] {
+    // #64 pin: chat.js must be served (it was missing from ASSETS → 404).
+    for path in ["/static/style.css", "/static/chat.js", "/sw.js", "/login"] {
         let (status, _, _) = send(&app, "GET", path, &[]).await;
         assert_eq!(status, StatusCode::OK, "public path {path}");
     }

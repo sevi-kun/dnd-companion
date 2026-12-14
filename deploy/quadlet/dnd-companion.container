@@ -37,8 +37,12 @@ Volume=/opt/dnd-companion/data:/var/lib/dnd-companion:Z
 # Rules-index sources (M3): read-only mounts of the 5e.tools clones,
 # matching the DND_RULES_SOURCES_* keys in the env file. The app only
 # ever reads them (spec §7.3).
-Volume=/opt/dnd-companion/5etools-2014:/srv/5etools-2014:ro,Z
-Volume=/opt/dnd-companion/5etools-2024:/srv/5etools-2024:ro,Z
+# Mount-label rule: the 5etools source dirs are ALSO mounted by the nginx
+# docs containers, so they use the shared label :z (a :Z relabel by one
+# container would lock the other out under SELinux enforcing).
+# Single-container mounts (data) keep :Z.
+Volume=/opt/dnd-companion/5etools-2014:/srv/5etools-2014:ro,z
+Volume=/opt/dnd-companion/5etools-2024:/srv/5etools-2024:ro,z
 
 # Container hygiene (spec §8): non-root user comes from the image; rootfs
 # read-only; no --privileged anywhere. keep-id aligns the image's dnd user

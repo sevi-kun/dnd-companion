@@ -1,0 +1,26 @@
+<div class="proposal-card" id="proposal-{{ p.id }}">
+    <div class="proposal-head">
+        <strong>Proposed sheet change</strong>
+        <span class="badge badge-{{ p.status }}">{{ p.status }}</span>
+    </div>
+    <p class="proposal-summary">{{ p.summary }}</p>
+    <ul class="proposal-diff">
+        {% for patch in p.patches %}
+        <li><code>{{ patch.op }}</code> <code>{{ patch.path }}</code>{% if !patch.value.is_empty() %} = <code>{{ patch.value }}</code>{% endif %}</li>
+        {% endfor %}
+    </ul>
+    <p class="proposal-meta">character #{{ p.character_id }} · validated against sheet revision {{ p.base_revision }}</p>
+    {% if let Some(note) = p.note %}<p class="proposal-note">{{ note }}</p>{% endif %}
+    {% if p.pending %}
+    <div class="proposal-actions">
+        <form hx-post="/chat/conversations/{{ p.conversation_id }}/proposals/{{ p.id }}/approve"
+              hx-target="#proposal-{{ p.id }}" hx-swap="outerHTML">
+            <button type="submit" class="btn-approve">Approve &amp; apply</button>
+        </form>
+        <form hx-post="/chat/conversations/{{ p.conversation_id }}/proposals/{{ p.id }}/reject"
+              hx-target="#proposal-{{ p.id }}" hx-swap="outerHTML">
+            <button type="submit" class="btn-reject">Reject</button>
+        </form>
+    </div>
+    {% endif %}
+</div>

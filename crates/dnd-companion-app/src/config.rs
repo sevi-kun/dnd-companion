@@ -19,6 +19,7 @@ const ENV_DATA_DIR: &str = "DND_DATA_DIR";
 const ENV_DATABASE_URL: &str = "DND_DATABASE_URL";
 const ENV_LLM_ENDPOINT: &str = "DND_LLM_ENDPOINT";
 const ENV_LLM_MODEL: &str = "DND_LLM_MODEL";
+const ENV_LLM_EMBED_MODEL: &str = "DND_LLM_EMBED_MODEL";
 const ENV_LLM_TIMEOUT_SECS: &str = "DND_LLM_TIMEOUT_SECS";
 const ENV_LLM_EMBEDDINGS_ENABLED: &str = "DND_LLM_EMBEDDINGS_ENABLED";
 const ENV_SILVERBULLET_URL: &str = "DND_SILVERBULLET_URL";
@@ -40,6 +41,8 @@ const ENV_RULES_SOURCES_EXTRA: &str = "DND_RULES_SOURCES_EXTRA";
 pub struct LlmConfig {
     pub endpoint: Url,
     pub model: String,
+    /// Embedding model for the optional vector search (defaults to `model`).
+    pub embed_model: String,
     pub timeout_secs: u64,
     pub embeddings_enabled: bool,
 }
@@ -120,12 +123,14 @@ impl Config {
             &format!("sqlite://{}/dnd-companion.db?mode=rwc", data_dir.display()),
         );
 
+        let model = env_or(ENV_LLM_MODEL, "example-model");
         let llm = LlmConfig {
             endpoint: parse_http_url(&env_or(
                 ENV_LLM_ENDPOINT,
                 "http://ollama.internal.example:11434",
             ))?,
-            model: env_or(ENV_LLM_MODEL, "example-model"),
+            embed_model: env_or(ENV_LLM_EMBED_MODEL, &model),
+            model,
             timeout_secs: env_or(ENV_LLM_TIMEOUT_SECS, "60")
                 .parse()
                 .context("DND_LLM_TIMEOUT_SECS must be a number of seconds")?,
