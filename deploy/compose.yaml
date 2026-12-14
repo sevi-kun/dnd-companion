@@ -19,7 +19,7 @@ services:
     ports:
       - "${DND_PORT_DOCS_2014:-8090}:80"
     volumes:
-      - /home/belar/Code/dnd-stack/5etools-2014:/usr/share/nginx/html:ro,Z
+      - /opt/dnd-companion/5etools-2014:/usr/share/nginx/html:ro,Z
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
       interval: 30s
@@ -34,7 +34,7 @@ services:
     ports:
       - "${DND_PORT_DOCS_2024:-8091}:80"
     volumes:
-      - /home/belar/Code/dnd-stack/5etools-2024:/usr/share/nginx/html:ro,Z
+      - /opt/dnd-companion/5etools-2024:/usr/share/nginx/html:ro,Z
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
       interval: 30s
@@ -49,7 +49,7 @@ services:
     ports:
       - "${DND_PORT_SILVERBULLET:-8092}:3000"
     volumes:
-      - /home/belar/Code/dnd-stack/silverbullet-space:/space:Z
+      - /opt/dnd-companion/silverbullet-space:/space:Z
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/.instance || exit 1"]
       interval: 30s
@@ -90,12 +90,12 @@ services:
     read_only: true
     tmpfs: [/tmp]
     volumes:
-      - /home/belar/Code/dnd-stack/data:/var/lib/dnd-companion:Z
+      - /opt/dnd-companion/data:/var/lib/dnd-companion:Z
       # Rules-index sources (M3): read-only mounts of the 5e.tools clones
       # so the app can ingest them (paths per deploy/.env.example's
       # DND_RULES_SOURCES_* keys; spec §7.3 — the app never writes them).
-      - /home/belar/Code/dnd-stack/5etools-2014:/srv/5etools-2014:ro,Z
-      - /home/belar/Code/dnd-stack/5etools-2024:/srv/5etools-2024:ro,Z
+      - /opt/dnd-companion/5etools-2014:/srv/5etools-2014:ro,Z
+      - /opt/dnd-companion/5etools-2024:/srv/5etools-2024:ro,Z
     healthcheck:
       test: ["CMD", "dnd-companion", "healthcheck"]
       interval: 30s
