@@ -477,11 +477,19 @@ pub async fn search(
         return Ok(Vec::new());
     };
     let limit = limit.clamp(1, 20);
-    // Exact-name tier (ASCII-lowered comparison, matching SQLite's
-    // lower()): a query that is a full entity name ranks that entity
-    // first regardless of bm25 ties (e.g. "fireball" → the Fireball
-    // spell, not an alphabetically-earlier "…Fireball" recipe).
-    let exact: String = raw_query.trim().to_lowercase().chars().take(256).collect();
+    // Exact-name tier: a query that is a full entity name ranks that
+    // entity first regardless of bm25 ties (e.g. "fireball" → the
+    // Fireball spell, not an alphabetically-earlier "…Fireball" recipe).
+    // Both sides fold ASCII-only — Rust's to_ascii_lowercase matches
+    // SQLite's lower(), which only maps A-Z; non-ASCII letters fold the
+    // same way (i.e. not at all) on either side, so the comparison stays
+    // consistent.
+    let exact: String = raw_query
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .take(256)
+        .collect();
     let rows = sqlx::query(
         "SELECT e.ruleset, e.entity_type, e.name, e.source, e.page_ref, e.hash_path
          FROM rules_entities_fts f
