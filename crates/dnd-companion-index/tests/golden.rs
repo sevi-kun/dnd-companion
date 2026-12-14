@@ -1,0 +1,476 @@
+//! Golden tests for the rules index (spec §9): entity extraction from a
+//! small trimmed synthetic 5etools-style fixture (never real/full data),
+//! `{@…}` tag stripping, deep-link generation, FTS5 search, re-index
+//! idempotency (content fingerprint), and the admin status data.
+//!
+//! `#![allow(unwrap/expect)]`: integration tests are test code.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::str::FromStr;
+
+use dnd_companion_core::Ruleset;
+use dnd_companion_index::provider::SourceProvider;
+use dnd_companion_index::store;
+use dnd_companion_index::{entity, reindex};
+use serde_json::Value;
+
+const FIXTURE_2014: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rules-2014");
+const FIXTURE_2024: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rules-2024");
+
+fn fixture_providers() -> Vec<SourceProvider> {
+    vec![
+        SourceProvider::new(FIXTURE_2014, Ruleset::V2014, "test-2014").unwrap(),
+        SourceProvider::new(FIXTURE_2024, Ruleset::V2024, "test-2024").unwrap(),
+    ]
+}
+
+async fn test_pool() -> (sqlx::SqlitePool, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("test.db");
+    let url = format!("sqlite://{}?mode=rwc", db_path.display());
+    let options = sqlx::sqlite::SqliteConnectOptions::from_str(&url)
+        .unwrap()
+        .create_if_missing(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .foreign_keys(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::migrate!("../dnd-companion-app/migrations")
+        .run(&pool)
+        .await
+        .unwrap();
+    (pool, dir)
+}
+
+fn read_fixture(rel: &str) -> Value {
+    let base = env!("CARGO_MANIFEST_DIR");
+    let path = format!("{base}/tests/fixtures/{rel}");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+// --- Entity extraction -------------------------------------------------
+
+#[test]
+fn extracts_entities_per_top_level_key() {
+    let doc = read_fixture("rules-2014/data/spells/spells-test.json");
+    let mut out = Vec::new();
+    let stats = entity::extract_entities(&doc, Ruleset::V2014, &mut out);
+    // 4 spells in the array, 2 rejected (missing source, pipe in name).
+    assert_eq!(stats.entities, 2);
+    assert_eq!(stats.skipped, 2);
+    let names: Vec<&str> = out.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["Zephyr Bolt", "Mender's Soothing Circle"]);
+    assert!(out.iter().all(|e| e.entity_type == "spell"));
+    assert!(out.iter().all(|e| e.ruleset == Ruleset::V2014));
+}
+
+#[test]
+fn skips_unknown_top_level_keys_and_fluff_files() {
+    let fluff = read_fixture("rules-2014/data/fluff-spells-test.json");
+    let mut out = Vec::new();
+    let stats = entity::extract_entities(&fluff, Ruleset::V2014, &mut out);
+    assert_eq!(stats.entities, 0);
+    assert!(out.is_empty());
+
+    // `unknownFutureType` inside races.json is ignored too.
+    let races = read_fixture("rules-2014/data/races.json");
+    let mut out = Vec::new();
+    entity::extract_entities(&races, Ruleset::V2014, &mut out);
+    let types: Vec<&str> = out.iter().map(|e| e.entity_type).collect();
+    assert_eq!(types, ["race", "subrace"]);
+}
+
+#[test]
+fn duplicate_keys_resolve_to_the_richest_content() {
+    // Extraction collects duplicates (5etools ships copies across
+    // files, e.g. Foundry VTT migration stubs); resolve_duplicates keeps
+    // the richest plain text, so a contentless stub never shadows the
+    // canonical entry regardless of file order.
+    let doc = read_fixture("rules-2014/data/spells/spells-test.json");
+    let mut out = Vec::new();
+    entity::extract_entities(&doc, Ruleset::V2014, &mut out);
+    assert_eq!(out.len(), 2);
+    // A contentless stub of the same key, arriving second (as its own
+    // document, e.g. a Foundry VTT migration stub file):
+    let stub = serde_json::json!({
+        "spell": [
+            { "name": "Zephyr Bolt", "source": "TEST", "level": 2, "entries": [] }
+        ]
+    });
+    entity::extract_entities(&stub, Ruleset::V2014, &mut out);
+    assert_eq!(out.len(), 3);
+    let mut dropped: i64 = 0;
+    let resolved = entity::resolve_duplicates(out, &mut dropped);
+    assert_eq!(dropped, 1);
+    assert_eq!(resolved.len(), 2);
+    let zephyr = resolved.iter().find(|e| e.name == "Zephyr Bolt").unwrap();
+    assert!(
+        zephyr.plain_text.contains("3d8 force damage"),
+        "the rich copy must win"
+    );
+
+    // And a stub arriving FIRST still loses to the rich copy.
+    let mut out = Vec::new();
+    entity::extract_entities(&stub, Ruleset::V2014, &mut out);
+    entity::extract_entities(&doc, Ruleset::V2014, &mut out);
+    let mut dropped: i64 = 0;
+    let resolved = entity::resolve_duplicates(out, &mut dropped);
+    assert_eq!(dropped, 1);
+    let zephyr = resolved.iter().find(|e| e.name == "Zephyr Bolt").unwrap();
+    assert!(zephyr.plain_text.contains("3d8 force damage"));
+}
+
+// --- Tag stripping in extracted plain text ------------------------------
+
+#[test]
+fn plain_text_strips_tags_to_display_text() {
+    let doc = read_fixture("rules-2014/data/spells/spells-test.json");
+    let mut out = Vec::new();
+    entity::extract_entities(&doc, Ruleset::V2014, &mut out);
+    let zephyr = out.iter().find(|e| e.name == "Zephyr Bolt").unwrap();
+
+    assert!(zephyr.plain_text.contains("Blinded-proof line"));
+    assert!(zephyr.plain_text.contains("a DC 13 Dexterity saving throw"));
+    assert!(zephyr.plain_text.contains("3d8 force damage"));
+    assert!(zephyr.plain_text.contains("an aerial rudder attuned"));
+    assert!(zephyr.plain_text.contains("At Higher Levels"));
+    assert!(zephyr.plain_text.contains("4d8 damage when cast"));
+    // The invariant: no raw tag markup survives into the stored text.
+    assert!(!zephyr.plain_text.contains("{@"));
+}
+
+#[test]
+fn plain_text_covers_monster_statblocks_and_special_tags() {
+    let doc = read_fixture("rules-2014/data/bestiary/bestiary-test.json");
+    let mut out = Vec::new();
+    entity::extract_entities(&doc, Ruleset::V2014, &mut out);
+    let hound = out.iter().find(|e| e.name == "Aether Hound").unwrap();
+
+    assert!(hound.plain_text.contains("Windborn Step"));
+    assert!(hound.plain_text.contains("Melee Weapon Attack"));
+    assert!(hound.plain_text.contains("+5 to hit"));
+    assert!(
+        hound
+            .plain_text
+            .contains("Hit: 8 (1d6 + 5) piercing damage.")
+    );
+    assert!(!hound.plain_text.contains("{@"));
+}
+
+// --- Deep-link generation ----------------------------------------------
+
+#[test]
+fn deep_links_match_the_5etools_hash_format() {
+    let doc = read_fixture("rules-2014/data/spells/spells-test.json");
+    let mut out = Vec::new();
+    entity::extract_entities(&doc, Ruleset::V2014, &mut out);
+    let zephyr = out.iter().find(|e| e.name == "Zephyr Bolt").unwrap();
+    assert_eq!(zephyr.page_ref, "spells.html");
+    // lowercased parts, percent-encoded, joined with `_`:
+    assert_eq!(zephyr.hash_path, "spells.html#zephyr%20bolt_test");
+
+    let healer = out
+        .iter()
+        .find(|e| e.name == "Mender's Soothing Circle")
+        .unwrap();
+    assert_eq!(
+        healer.hash_path,
+        "spells.html#mender's%20soothing%20circle_test"
+    );
+}
+
+#[test]
+fn class_features_carry_their_five_part_hash() {
+    let doc = read_fixture("rules-2014/data/class/class-test.json");
+    let mut out = Vec::new();
+    entity::extract_entities(&doc, Ruleset::V2014, &mut out);
+
+    let feature = out
+        .iter()
+        .find(|e| e.entity_type == "classFeature")
+        .unwrap();
+    assert_eq!(
+        feature.hash_path,
+        "classes.html#sky-song%20aria_stormcaller_test_1_test"
+    );
+    // Two features with the same name but different sources coexist.
+    assert_eq!(
+        out.iter()
+            .filter(|e| e.entity_type == "classFeature")
+            .count(),
+        2
+    );
+
+    let sc_feature = out
+        .iter()
+        .find(|e| e.entity_type == "subclassFeature")
+        .unwrap();
+    assert_eq!(
+        sc_feature.hash_path,
+        "classes.html#squall%20shield_stormcaller_test_squall_test_3_test"
+    );
+
+    // The class itself links by name|source …
+    let class = out.iter().find(|e| e.entity_type == "class").unwrap();
+    assert_eq!(class.hash_path, "classes.html#stormcaller_test");
+    // … and a subclass links to its parent class (documented decision:
+    // the site's subclass hash embeds a compressed page state we do not
+    // reproduce; the class page is the working deep link).
+    let subclass = out.iter().find(|e| e.entity_type == "subclass").unwrap();
+    assert_eq!(subclass.hash_path, "classes.html#stormcaller_test");
+}
+
+// --- Re-index: fingerprint, idempotency, rebuild -------------------------
+
+#[tokio::test]
+async fn reindex_is_idempotent_and_records_fingerprints() {
+    let (pool, _dir) = test_pool().await;
+    let providers = fixture_providers();
+
+    let report = reindex(&pool, &providers).await.unwrap();
+    assert_eq!(report.rulesets.len(), 2);
+    for r in &report.rulesets {
+        assert!(!r.unchanged, "first run must build: {r:?}");
+        assert!(!r.fingerprint.is_empty());
+    }
+    let r2014 = report
+        .rulesets
+        .iter()
+        .find(|r| r.ruleset == Ruleset::V2014)
+        .unwrap();
+    // spells(2) + monster(1) + class(1) + subclass(1) + classFeature(2)
+    // + subclassFeature(1) + race(1) + subrace(1) = 10
+    assert_eq!(r2014.entity_count, 10);
+    assert_eq!(r2014.skipped_entities, 2);
+
+    // Second run: unchanged fingerprints → no-op.
+    let report2 = reindex(&pool, &providers).await.unwrap();
+    for r in &report2.rulesets {
+        assert!(r.unchanged, "second run must be a no-op: {r:?}");
+        assert_eq!(r.entity_count, 0);
+    }
+
+    // Status shows one ok run per ruleset with the fingerprint recorded.
+    let status = store::status(&pool).await.unwrap();
+    assert_eq!(status.len(), 2);
+    for s in &status {
+        let run = s.last_run.as_ref().unwrap();
+        assert_eq!(run.status, "ok");
+        assert!(!run.fingerprint.is_empty());
+        assert!(run.finished_at.is_some());
+    }
+
+    // Search works over the rebuilt index, ruleset-filtered. "Zephyr"
+    // legitimately matches two entities: the spell (name) and the
+    // Stormcaller class whose text mentions it — bm25's name weighting
+    // ranks the spell first.
+    let hits = store::search(&pool, Ruleset::V2014, "zephyr", 5)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].name, "Zephyr Bolt");
+    assert_eq!(hits[0].entity_type, "spell");
+    assert_eq!(hits[0].hash_path, "spells.html#zephyr%20bolt_test");
+
+    let hits_2024 = store::search(&pool, Ruleset::V2024, "lumen", 5)
+        .await
+        .unwrap();
+    assert_eq!(hits_2024.len(), 1);
+    assert_eq!(hits_2024[0].name, "Lumen Step");
+    // … and the 2014 ruleset does not leak 2024 entities:
+    let none = store::search(&pool, Ruleset::V2014, "lumen", 5)
+        .await
+        .unwrap();
+    assert!(none.is_empty());
+}
+
+#[tokio::test]
+async fn changing_a_source_file_changes_the_fingerprint_and_rebuilds() {
+    let (pool, dir) = test_pool().await;
+    // Copy the fixture tree so the test can mutate it.
+    let root = dir.path().join("src");
+    copy_dir(std::path::Path::new(FIXTURE_2014), &root).unwrap();
+    let providers = vec![SourceProvider::new(&root, Ruleset::V2014, "test-2014").unwrap()];
+
+    let first = reindex(&pool, &providers).await.unwrap();
+    assert!(!first.rulesets[0].unchanged);
+    assert_eq!(first.rulesets[0].entity_count, 10);
+
+    // Add a new spell to the fixture copy → new fingerprint, rebuild.
+    let spells_path = root.join("data/spells/spells-test.json");
+    let mut doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(&spells_path).unwrap()).unwrap();
+    doc["spell"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name": "Fresh Cantrip",
+            "source": "TEST",
+            "level": 0,
+            "entries": ["A brand-new invented cantrip for the fingerprint test."]
+        }));
+    std::fs::write(&spells_path, serde_json::to_string(&doc).unwrap()).unwrap();
+
+    let second = reindex(&pool, &providers).await.unwrap();
+    assert!(!second.rulesets[0].unchanged);
+    assert_eq!(second.rulesets[0].entity_count, 11);
+    assert_ne!(
+        first.rulesets[0].fingerprint,
+        second.rulesets[0].fingerprint
+    );
+
+    // Unchanged again → no-op.
+    let third = reindex(&pool, &providers).await.unwrap();
+    assert!(third.rulesets[0].unchanged);
+
+    // The new entity is searchable.
+    let hits = store::search(&pool, Ruleset::V2014, "cantrip", 5)
+        .await
+        .unwrap();
+    assert!(hits.iter().any(|h| h.name == "Fresh Cantrip"));
+}
+
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+// --- Query API -----------------------------------------------------------
+
+#[tokio::test]
+async fn get_by_ref_resolves_the_ruleref_identity() {
+    let (pool, _dir) = test_pool().await;
+    let providers = fixture_providers();
+    reindex(&pool, &providers).await.unwrap();
+
+    let found = store::get_by_ref(&pool, Ruleset::V2014, "Zephyr Bolt", "TEST")
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].entity_type, "spell");
+    assert!(found[0].plain_text.contains("3d8 force damage"));
+
+    let missing = store::get_by_ref(&pool, Ruleset::V2014, "Nope", "TEST")
+        .await
+        .unwrap();
+    assert!(missing.is_empty());
+}
+
+#[tokio::test]
+async fn search_sanitizes_fts_syntax_safely() {
+    // FTS5 operators and quotes in the user query must never reach the
+    // MATCH expression as syntax (CWE-94): the sanitizer tokenizes to
+    // alphanumeric runs and quotes each term.
+    assert_eq!(
+        store::sanitize_fts_query("fireball"),
+        Some("\"fireball\"*".to_string())
+    );
+    assert_eq!(
+        store::sanitize_fts_query("zephyr bolt"),
+        Some("\"zephyr\"* \"bolt\"*".to_string())
+    );
+    assert_eq!(
+        store::sanitize_fts_query("\"\"\" OR NEAR(a b)\""),
+        Some("\"OR\"* \"NEAR\"* \"a\"* \"b\"*".to_string())
+    );
+    assert_eq!(
+        store::sanitize_fts_query("a-b:c"),
+        Some("\"a\"* \"b\"* \"c\"*".to_string())
+    );
+    assert_eq!(store::sanitize_fts_query("|||"), None);
+    assert_eq!(store::sanitize_fts_query(""), None);
+
+    let (pool, _dir) = test_pool().await;
+    reindex(&pool, &fixture_providers()).await.unwrap();
+    // Hostile input queries return results or empty — never an error.
+    for q in [
+        "\"\"\" OR NEAR(a b) AND *",
+        "NOT zephyr",
+        "^fireball: -spell",
+        "\u{0}",
+        "a b c d e f g h i j k",
+    ] {
+        let _ = store::search(&pool, Ruleset::V2014, q, 5).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn prefix_search_matches_partial_words() {
+    let (pool, _dir) = test_pool().await;
+    reindex(&pool, &fixture_providers()).await.unwrap();
+    // "zeph" (prefix) finds "Zephyr Bolt" — the quick-search UX. The
+    // class mentioning it matches too; the spell ranks first (name
+    // weighting).
+    let hits = store::search(&pool, Ruleset::V2014, "zeph", 5)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].name, "Zephyr Bolt");
+    // Porter stemming: "steers" finds "steered" body text.
+    let hits = store::search(&pool, Ruleset::V2014, "steer", 5)
+        .await
+        .unwrap();
+    assert!(hits.iter().any(|h| h.name == "Zephyr Bolt"));
+}
+
+#[tokio::test]
+async fn provider_validation_rejects_bad_configs() {
+    assert!(SourceProvider::new("/x", Ruleset::V2014, "Bad Tag!").is_err());
+    assert!(SourceProvider::new("/x", Ruleset::V2014, "").is_err());
+
+    // Duplicate provider tags (ADR-007) are rejected before any I/O.
+    let providers = vec![
+        SourceProvider::new("/a", Ruleset::V2014, "dup").unwrap(),
+        SourceProvider::new("/b", Ruleset::V2024, "dup").unwrap(),
+    ];
+    let (pool, _dir) = test_pool().await;
+    assert!(reindex(&pool, &providers).await.is_err());
+}
+
+#[tokio::test]
+async fn missing_provider_directory_is_a_reported_error() {
+    let (pool, _dir) = test_pool().await;
+    let providers =
+        vec![SourceProvider::new("/nonexistent-provider-dir", Ruleset::V2014, "ghost").unwrap()];
+    let err = reindex(&pool, &providers).await;
+    assert!(err.is_err());
+    // The index tables are untouched (transactional rebuild; nothing ran).
+    let status = store::status(&pool).await.unwrap();
+    assert!(status.is_empty());
+}
+
+// --- Self-review regression: malformed class features are rejected ------
+
+#[test]
+fn class_feature_without_level_is_rejected() {
+    let doc = serde_json::json!({
+        "classFeature": [
+            { "name": "Broken Feature", "source": "TEST",
+              "className": "Stormcaller", "classSource": "TEST" },
+            { "name": "Good Feature", "source": "TEST",
+              "className": "Stormcaller", "classSource": "TEST", "level": 2 }
+        ]
+    });
+    let mut out = Vec::new();
+    let stats = entity::extract_entities(&doc, Ruleset::V2014, &mut out);
+    // The level-less feature must not be indexed with a wrong deep link.
+    assert_eq!(stats.entities, 1);
+    assert_eq!(stats.skipped, 1);
+    assert_eq!(out[0].name, "Good Feature");
+    assert_eq!(
+        out[0].hash_path,
+        "classes.html#good%20feature_stormcaller_test_2_test"
+    );
+}

@@ -1,0 +1,36 @@
+{
+	"monster": [
+		{
+			"name": "Aether Hound",
+			"source": "TEST",
+			"page": 777,
+			"size": "M",
+			"type": "elemental",
+			"ac": 13,
+			"hp": {"average": 22, "formula": "5d8"},
+			"speed": {"walk": 40},
+			"trait": [
+				{
+					"name": "Windborn Step",
+					"entries": [
+						"The hound can move through a space as narrow as 1 inch wide without squeezing."
+					]
+				}
+			],
+			"action": [
+				{
+					"name": "Bite",
+					"entries": [
+						"{@atk mw} {@hit +5} to hit, reach 5 ft., one target. {@h}8 ({@dice 1d6 + 5}) piercing damage."
+					]
+				},
+				{
+					"name": "Howling Gust (Recharge 5-6)",
+					"entries": [
+						"Each creature within 15 feet must succeed on a {@dc 12} Strength saving throw or be pushed 10 feet away."
+					]
+				}
+			]
+		}
+	]
+}
