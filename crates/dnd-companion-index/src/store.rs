@@ -111,12 +111,13 @@ fn now_rfc3339() -> Result<String, StoreError> {
 /// The extraction logic's own version, salted into every content
 /// fingerprint (review finding #41): a re-index must rebuild unchanged
 /// sources when ingestion logic changes, not only when the source files
-/// do. Bump this whenever extraction changes (this fix pass bumped it to
-/// v2 for the #38/#39/#40 tag-stripping fixes; the pre-fix extraction was
-/// effectively v1 and unsalted). `CARGO_PKG_VERSION` is bundled too, so a
-/// release also rotates fingerprints — intentional: re-extracting after an
-/// upgrade is safe and costs seconds.
-const EXTRACTION_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "|extraction-v2");
+/// do. Bump this whenever extraction changes (the #38/#39/#40
+/// tag-stripping fixes bumped it to v2; the M6 homebrew hardening —
+/// `<`/`>` rejected in identity fields — bumps it to v3).
+/// `CARGO_PKG_VERSION` is bundled too, so a release also rotates
+/// fingerprints — intentional: re-extracting after an upgrade is safe
+/// and costs seconds.
+const EXTRACTION_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "|extraction-v3");
 
 /// Computes the content fingerprint for one scanned provider set:
 /// SHA-256 over the extraction version followed by the sorted

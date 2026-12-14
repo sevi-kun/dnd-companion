@@ -808,3 +808,149 @@ async fn status_lists_rulesets_with_runs_but_no_entities() {
     assert!(s2014.entity_count > 0);
     assert!(!s2014.by_type.is_empty());
 }
+
+// --- M6: homebrew drop-folder ingestion through the provider seam ---------
+//
+// Spec §12 / ADR-007: a homebrew folder ingests by adding it to the
+// configured provider list — zero ingestion-code changes. The drop-folder
+// layout (JSON directly in the folder, no `data/` subdir) goes through
+// the same strict parsing and size caps as the 5e.tools clones
+// (CWE-94), and removing the provider from the list purges its entities
+// on the next re-index (the rebuild re-ingests only the configured
+// providers; re-adding rebuilds).
+
+#[tokio::test]
+async fn homebrew_drop_folder_ingests_and_purges_with_config_alone() {
+    let (pool, _dir) = test_pool().await;
+
+    // A homebrew drop folder: flat layout (no data/), one JSON file with
+    // a homebrew monster (5etools-format, untrusted input — the same
+    // strict entity extraction applies).
+    let homebrew = tempfile::tempdir().unwrap();
+    let monster_json = serde_json::json!({
+        "monster": [{
+            "name": "Lantern Wisp",
+            "source": "HOMEBREW",
+            "size": "T",
+            "type": "undead",
+            "ac": 11,
+            "hp": {"average": 9, "formula": "2d8"},
+            "speed": {"fly": 30},
+            "trait": [{
+                "name": "Illumination",
+                "entries": ["The wisp sheds bright light in a 10-foot radius."]
+            }]
+        }]
+    });
+    std::fs::write(
+        homebrew.path().join("lantern-wisp.json"),
+        serde_json::to_string(&monster_json).unwrap(),
+    )
+    .unwrap();
+
+    let homebrew_provider =
+        SourceProvider::new(homebrew.path(), Ruleset::V2014, "homebrew-test").unwrap();
+    let mut providers = fixture_providers();
+    providers.push(homebrew_provider);
+
+    // 1. Ingest: the homebrew entity is queryable and source-tagged.
+    reindex(&pool, &providers, false).await.unwrap();
+    let found = store::get_by_ref(&pool, Ruleset::V2014, "Lantern Wisp", "HOMEBREW")
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1, "homebrew entity must be indexed");
+    assert_eq!(found[0].entity_type, "monster");
+    let hit = store::search(&pool, Ruleset::V2014, "lantern wisp", 5)
+        .await
+        .unwrap();
+    assert!(hit.iter().any(|h| h.source == "HOMEBREW"));
+    // The canonical fixture entity of the same ruleset survives.
+    let canonical = store::get_by_ref(&pool, Ruleset::V2014, "Aether Hound", "TEST")
+        .await
+        .unwrap();
+    assert_eq!(canonical.len(), 1);
+
+    // 2. Idempotency still holds with the extra provider configured.
+    let again = reindex(&pool, &providers, false).await.unwrap();
+    assert!(
+        again.rulesets.iter().all(|r| r.unchanged),
+        "unchanged providers incl. homebrew must be a no-op: {again:?}"
+    );
+
+    // 3. Remove the homebrew provider from the list → the next re-index
+    //    purges its entities (the rebuild re-ingests only configured
+    //    providers of the ruleset).
+    let mut without_homebrew = fixture_providers();
+    let report = reindex(&pool, &without_homebrew, false).await.unwrap();
+    assert!(!report.rulesets.iter().all(|r| r.unchanged));
+    let gone = store::get_by_ref(&pool, Ruleset::V2014, "Lantern Wisp", "HOMEBREW")
+        .await
+        .unwrap();
+    assert!(
+        gone.is_empty(),
+        "removed provider's entities must be purged"
+    );
+    // The canonical entity survives the purge.
+    let canonical_still = store::get_by_ref(&pool, Ruleset::V2014, "Aether Hound", "TEST")
+        .await
+        .unwrap();
+    assert_eq!(canonical_still.len(), 1);
+
+    // 4. Re-add the provider → the entity rebuilds.
+    without_homebrew
+        .push(SourceProvider::new(homebrew.path(), Ruleset::V2014, "homebrew-test").unwrap());
+    reindex(&pool, &without_homebrew, false).await.unwrap();
+    let back = store::get_by_ref(&pool, Ruleset::V2014, "Lantern Wisp", "HOMEBREW")
+        .await
+        .unwrap();
+    assert_eq!(back.len(), 1, "a re-added provider rebuilds");
+}
+
+#[tokio::test]
+async fn homebrew_json_is_untrusted_input() {
+    // CWE-94 discipline through the provider path: malformed files are
+    // skipped with a warning (not a crash), hostile entities are dropped
+    // by the same strict validation as core ingestion, and nothing from
+    // the folder ever reaches anything but the index tables.
+    let (pool, _dir) = test_pool().await;
+    let homebrew = tempfile::tempdir().unwrap();
+    std::fs::write(homebrew.path().join("not-json.json"), "{not json").unwrap();
+    std::fs::write(
+        homebrew.path().join("hostile.json"),
+        serde_json::json!({
+            "monster": [
+                {"name": "Evil<script>alert(1)</script>", "source": "HOMEBREW"},
+                {"name": "Duplicate|Pipe", "source": "HOMEBREW"},
+                {"name": "Good Homebrew Beast", "source": "HOMEBREW",
+                 "trait": [{"name": "Harmless", "entries": ["A plain trait."]}]}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let providers = vec![
+        SourceProvider::new(FIXTURE_2014, Ruleset::V2014, "test-2014").unwrap(),
+        SourceProvider::new(homebrew.path(), Ruleset::V2014, "homebrew-test").unwrap(),
+    ];
+    let report = reindex(&pool, &providers, false).await.unwrap();
+    let r2014 = report
+        .rulesets
+        .iter()
+        .find(|r| r.ruleset == Ruleset::V2014)
+        .unwrap();
+    assert!(
+        r2014.skipped_entities >= 2,
+        "the hostile entities must be skipped by strict validation: {report:?}"
+    );
+    let good = store::get_by_ref(&pool, Ruleset::V2014, "Good Homebrew Beast", "HOMEBREW")
+        .await
+        .unwrap();
+    assert_eq!(good.len(), 1, "the one valid entity indexes normally");
+    let evil = store::search(&pool, Ruleset::V2014, "alert script", 10)
+        .await
+        .unwrap();
+    assert!(
+        evil.is_empty(),
+        "no markup entity may be queryable: {evil:?}"
+    );
+}

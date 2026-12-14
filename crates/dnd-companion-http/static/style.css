@@ -943,3 +943,33 @@ iframe {
 }
 .encounter-remove:hover { color: var(--danger, #f7768e); }
 .encounter-proposal-slot { margin-top: 0.8rem; }
+
+/* --- Docked chat mode (#61) -------------------------------------------------- */
+/* The floating overlay stays the DEFAULT (spec §4.1); the toggle renders
+   the chat as a third side panel sharing the #62 machinery (side setting,
+   width, edge drag-resize). Layout change only — same routes and SSE. */
+.chat-panel.docked {
+    position: static;
+    width: 26rem;
+    height: auto;
+    align-self: stretch;
+    box-shadow: none;
+    flex: 0 0 auto;
+}
+.chat-panel.docked.pinned-right {
+    margin-right: 0; /* flush to the viewport edge */
+    border-right: none;
+    border-radius: var(--radius) 0 0 var(--radius);
+}
+.chat-panel.docked.pinned-left {
+    order: -2; /* reorder ahead of the sheet like the other panels */
+    margin-left: 0;
+    border-left: none;
+    border-radius: 0 var(--radius) var(--radius) 0;
+}
+/* Side toggle + edge handle only exist docked; the floating drag/resize
+   affordances only exist undocked. */
+.chat-docked-only { display: none; }
+.chat-panel.docked .chat-docked-only { display: inline-block; }
+.chat-panel.docked #chat-drag { cursor: default; }
+.chat-panel.docked .chat-resize-handle { display: none; }

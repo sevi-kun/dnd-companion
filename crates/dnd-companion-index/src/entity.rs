@@ -343,11 +343,21 @@ fn extract_one(
 
 /// A required non-empty string field, strictly validated: bounded length,
 /// no control characters, no `|` (keeps the `name|source` key and the
-/// deep-link hash unambiguous).
+/// deep-link hash unambiguous), and no `<`/`>` (M6 hardening: homebrew
+/// folders make entity names a live untrusted input vector, and a
+/// markup-bearing identity field has no legitimate use — every render
+/// boundary escapes anyway (CWE-79), but the identity fields are
+/// rejected at ingestion too; CWE-94 defense in depth).
 fn valid_text(value: &serde_json::Value, max: usize) -> Option<String> {
     let s = value.as_str()?;
     let len = s.chars().count();
-    if len == 0 || len > max || s.contains('|') || s.chars().any(char::is_control) {
+    if len == 0
+        || len > max
+        || s.contains('|')
+        || s.contains('<')
+        || s.contains('>')
+        || s.chars().any(char::is_control)
+    {
         return None;
     }
     Some(s.to_string())
