@@ -164,6 +164,62 @@ async fn get_by_ref_ci_resolves_case_insensitively() {
     }
 }
 
+/// Review #50: with two case-variant entities in the index (the UNIQUE key
+/// is BINARY, so "Foo|phb" and "foo|PHB" can coexist across entity types),
+/// an exact-case citation ref must resolve to the exact row, never to the
+/// case-colliding one.
+#[tokio::test]
+async fn citation_resolution_prefers_exact_match_over_case_variant() {
+    let (pool, _dir) = test_pool().await;
+    // monster "foo|PHB" sorts before spell "Foo|phb" by entity_type, so
+    // without exact-first ordering the monster would win the CI query.
+    sqlx::query(
+        "INSERT INTO rules_entities (ruleset, entity_type, name, source, page_ref, hash_path, plain_text)
+         VALUES ('2024','monster','foo','PHB','bestiary.html','bestiary.html#foo_phb','monster text')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO rules_entities (ruleset, entity_type, name, source, page_ref, hash_path, plain_text)
+         VALUES ('2024','spell','Foo','phb','spells.html','spells.html#foo_phb','spell text')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // CI query alone: exact (BINARY) name match sorts first.
+    let ci = store::get_by_ref_ci(&pool, Ruleset::V2024, "Foo", "phb")
+        .await
+        .unwrap();
+    assert_eq!(ci.len(), 2);
+    assert_eq!(ci[0].entity_type, "spell", "exact-case row must win");
+    assert_eq!(ci[0].hash_path, "spells.html#foo_phb");
+
+    // The port tries exact get_by_ref first and only falls back to CI.
+    let port = IndexRulesSearch::fts_only(pool.clone());
+    let cit = port
+        .resolve(Ruleset::V2024, "Foo", "phb")
+        .await
+        .unwrap()
+        .expect("must resolve");
+    assert_eq!(cit.hash_path, "spells.html#foo_phb", "exact match wins");
+    assert_eq!(cit.name, "Foo");
+    assert_eq!(cit.source, "phb");
+
+    // A ref matching no exact row still resolves case-insensitively.
+    let cit2 = port
+        .resolve(Ruleset::V2024, "FOO", "PHB")
+        .await
+        .unwrap()
+        .expect("CI fallback must resolve");
+    assert!(
+        cit2.hash_path == "bestiary.html#foo_phb" || cit2.hash_path == "spells.html#foo_phb",
+        "got {}",
+        cit2.hash_path
+    );
+}
+
 #[tokio::test]
 async fn index_rules_search_port_merges_fts_and_resolves_citations() {
     let (pool, _dir) = test_pool().await;

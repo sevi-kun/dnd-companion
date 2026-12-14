@@ -690,10 +690,14 @@ pub async fn get_by_ref_ci(
         "SELECT ruleset, entity_type, name, source, page_ref, hash_path, plain_text
          FROM rules_entities
          WHERE ruleset = ? AND name = ? COLLATE NOCASE AND source = ? COLLATE NOCASE
-         ORDER BY entity_type
+         -- Exact (BINARY) matches sort first, so a case-exact row can never
+         -- lose to a case-variant of another entity type (review #50).
+         ORDER BY (name = ? COLLATE BINARY) DESC, (source = ? COLLATE BINARY) DESC, entity_type
          LIMIT 8",
     )
     .bind(ruleset.as_str())
+    .bind(name)
+    .bind(source)
     .bind(name)
     .bind(source)
     .fetch_all(pool)

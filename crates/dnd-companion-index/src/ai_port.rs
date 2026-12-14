@@ -158,15 +158,25 @@ impl RulesSearch for IndexRulesSearch {
         let name = name.to_string();
         let source = source.to_string();
         Box::pin(async move {
-            // Case-insensitive resolution for LLM-emitted refs (the index
-            // stores 5etools' original case, e.g. "PHB"); only a resolved
-            // entity becomes a citation (ARCHITECTURE §7).
-            let ents = store::get_by_ref_ci(&pool, ruleset, &name, &source)
+            // Exact match first; the case-insensitive fallback (the index
+            // stores 5etools' original case, e.g. "PHB") only runs when the
+            // exact ref finds nothing, so a case-colliding row can never
+            // beat the exact one (review #50). Only a resolved entity becomes
+            // a citation (ARCHITECTURE §7).
+            let map_err = |e: store::StoreError| ToolError::Failed {
+                tool: "resolve".into(),
+                message: e.to_string(),
+            };
+            let exact = store::get_by_ref(&pool, ruleset, &name, &source)
                 .await
-                .map_err(|e| ToolError::Failed {
-                    tool: "resolve".into(),
-                    message: e.to_string(),
-                })?;
+                .map_err(map_err)?;
+            let ents = if exact.is_empty() {
+                store::get_by_ref_ci(&pool, ruleset, &name, &source)
+                    .await
+                    .map_err(map_err)?
+            } else {
+                exact
+            };
             Ok(ents.first().map(|e| Citation {
                 name: e.name.clone(),
                 source: e.source.clone(),
