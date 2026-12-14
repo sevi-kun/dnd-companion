@@ -139,14 +139,21 @@ fn display_text(tag: &str, content: &str, depth: usize) -> String {
         .collect();
     let first = segments.first().copied().unwrap_or("");
     let raw = match tag {
-        // `DC 15` (display text, else the number).
-        "dc" => match segments.first().filter(|s| !s.is_empty()) {
-            Some(d) => format!("DC {d}"),
-            None => segments
+        // `DC ${displayText || dcText}` (site: TagDc._getStripped) — the
+        // display text (segment 1) wins when present.
+        "dc" => {
+            let dc = segments
                 .get(1)
-                .map(|n| format!("DC {n}"))
-                .unwrap_or_default(),
-        },
+                .filter(|s| !s.is_empty())
+                .or(segments.first().filter(|s| !s.is_empty()))
+                .copied()
+                .unwrap_or("");
+            if dc.is_empty() {
+                String::new()
+            } else {
+                format!("DC {dc}")
+            }
+        }
         // scaledice/scaledamage: the site uses the display text (5th),
         // else the per-scale value (3rd), else the base value.
         "scaledice" | "scaledamage" => [segments.get(4), segments.get(2)]
@@ -156,7 +163,27 @@ fn display_text(tag: &str, content: &str, depth: usize) -> String {
             .copied()
             .unwrap_or(first)
             .to_string(),
-        // Attack tags: full names, "mw,rw" → "Melee or Ranged Weapon Attack:".
+        // {@hit 7} → "+7" (site: _TagDiceFlavor "@hit" — the display text
+        // (segment 1) wins, else a non-negative number gets an explicit
+        // sign; non-numeric rolls stay raw).
+        "hit" => {
+            if let Some(display) = segments.get(1).filter(|s| !s.is_empty()) {
+                display.to_string()
+            } else if let Ok(n) = first.parse::<f64>() {
+                if n >= 0.0 {
+                    format!("+{n}")
+                } else {
+                    n.to_string()
+                }
+            } else {
+                first.to_string()
+            }
+        }
+        // Attack tags: full names + the site's trailing colon,
+        // "mw,rw" → "Melee or Ranged Weapon Attack:". (The site's
+        // attackTagToFull dedups letters across groups, which only
+        // diverges for mixed-kind combos like "mw,rs" — Rust's cleaner
+        // per-group form is kept; noted difference, review finding #40.)
         "atk" | "atkr" => attack_to_full(content).unwrap_or_else(|| first.to_string()),
         // {@recharge 5} → "(Recharge 5–6)" (site: _TagDiceFlavor
         // "recharge" — en dash, no suffix at 6, "?" for non-numeric).
@@ -175,13 +202,32 @@ fn display_text(tag: &str, content: &str, depth: usize) -> String {
         }
         // Standalone tags with fixed display forms.
         "h" if content.is_empty() => "Hit: ".to_string(),
-        "miss" if content.is_empty() => "Miss: ".to_string(),
+        // The site's miss tag is {@m} (TagMissText), not "miss".
+        "m" if content.is_empty() => "Miss: ".to_string(),
         "hom" if content.is_empty() => "Hit or Miss: ".to_string(),
         "trigger" if content.is_empty() => "Trigger: ".to_string(),
         "response" if content.is_empty() => "Response:".to_string(),
         "success" if content.is_empty() => "Success:".to_string(),
         "failure" if content.is_empty() => "Failure:".to_string(),
-        "actSave" if content.is_empty() => "Saving Throw:".to_string(),
+        // `${Parser.attAbvToFull(text)} Saving Throw:` (site: TagActSave)
+        // — the ability abbreviation maps to its full name; unknown
+        // abbreviations pass through raw.
+        "actSave" => {
+            let ability = match first {
+                "str" => "Strength",
+                "dex" => "Dexterity",
+                "con" => "Constitution",
+                "int" => "Intelligence",
+                "wis" => "Wisdom",
+                "cha" => "Charisma",
+                other => other,
+            };
+            if ability.is_empty() {
+                "Saving Throw:".to_string()
+            } else {
+                format!("{ability} Saving Throw:")
+            }
+        }
         "actSaveSuccess" if content.is_empty() => "Success:".to_string(),
         "actSaveFail" if content.is_empty() => "Failure:".to_string(),
         "yourSpellCastingAbility" if content.is_empty() => "your spellcasting ability".to_string(),
@@ -198,9 +244,10 @@ fn display_text(tag: &str, content: &str, depth: usize) -> String {
     }
 }
 
-/// `Renderer.attackTagToFull`: `mw` → "Melee Weapon Attack", etc.; a
-/// comma list shares the kind when all parts agree ("mw,rw" → "Melee or
-/// Ranged Weapon Attack"), else names are joined with " or ".
+/// `Renderer.attackTagToFull`: `mw` → "Melee Weapon Attack:", etc.
+/// (the site's form carries a trailing colon); a comma list shares the
+/// kind when all parts agree ("mw,rw" → "Melee or Ranged Weapon
+/// Attack:"), else names are joined with " or ".
 fn attack_to_full(content: &str) -> Option<String> {
     let mut ranges: Vec<&str> = Vec::new();
     let mut kinds: Vec<&str> = Vec::new();
@@ -222,7 +269,7 @@ fn attack_to_full(content: &str) -> Option<String> {
     } else {
         "Attack"
     };
-    Some(format!("{} {}", ranges.join(" or "), kind))
+    Some(format!("{} {}:", ranges.join(" or "), kind))
 }
 
 #[cfg(test)]
@@ -251,11 +298,11 @@ mod tests {
         assert_eq!(strip_tags("{@dc |15}"), "DC 15");
         assert_eq!(strip_tags("{@scaledamage 4d6|5th|1d6|cantrip|8d6}"), "8d6");
         assert_eq!(strip_tags("{@scaledamage 4d6|5th|1d6}"), "1d6");
-        assert_eq!(strip_tags("{@atk mw}"), "Melee Weapon Attack");
-        assert_eq!(strip_tags("{@atk rw}"), "Ranged Weapon Attack");
-        assert_eq!(strip_tags("{@atk ms}"), "Melee Spell Attack");
-        assert_eq!(strip_tags("{@atk rs}"), "Ranged Spell Attack");
-        assert_eq!(strip_tags("{@atk mw,rw}"), "Melee or Ranged Weapon Attack");
+        assert_eq!(strip_tags("{@atk mw}"), "Melee Weapon Attack:");
+        assert_eq!(strip_tags("{@atk rw}"), "Ranged Weapon Attack:");
+        assert_eq!(strip_tags("{@atk ms}"), "Melee Spell Attack:");
+        assert_eq!(strip_tags("{@atk rs}"), "Ranged Spell Attack:");
+        assert_eq!(strip_tags("{@atk mw,rw}"), "Melee or Ranged Weapon Attack:");
         assert_eq!(strip_tags("{@h}"), "Hit: ");
         assert_eq!(
             strip_tags("{@h}18 piercing damage"),
@@ -294,6 +341,28 @@ mod tests {
     fn no_tags_is_untouched() {
         assert_eq!(strip_tags("plain text, no tags"), "plain text, no tags");
         assert_eq!(strip_tags(""), "");
+    }
+
+    #[test]
+    fn per_tag_fidelity_matches_the_site_strings() {
+        // #40: {@dc X|display} prefers the display text (site: TagDc).
+        assert_eq!(strip_tags("a {@dc 15|Hard DC} save"), "a DC Hard DC save");
+        assert_eq!(strip_tags("{@dc 15}"), "DC 15");
+        assert_eq!(strip_tags("{@dc |15}"), "DC 15");
+        // #40: the site's miss tag is {@m} (TagMissText) → "Miss: ".
+        assert_eq!(strip_tags("{@m}"), "Miss: ");
+        // #40: {@actSave <abv>} renders the full ability
+        // (site: `${Parser.attAbvToFull(text)} Saving Throw:`).
+        assert_eq!(strip_tags("{@actSave con}"), "Constitution Saving Throw:");
+        assert_eq!(strip_tags("{@actSave str}"), "Strength Saving Throw:");
+        assert_eq!(strip_tags("{@actSave cha}"), "Charisma Saving Throw:");
+        // #40: {@atk …} keeps the site's trailing colon.
+        assert_eq!(strip_tags("{@atk mw}"), "Melee Weapon Attack:");
+        // #40: {@hit 7} renders the explicit sign for non-negative numbers.
+        assert_eq!(strip_tags("{@hit 7}"), "+7");
+        assert_eq!(strip_tags("{@hit +7}"), "+7");
+        assert_eq!(strip_tags("{@hit -2}"), "-2");
+        assert_eq!(strip_tags("{@hit 1d4+2}"), "1d4+2");
     }
 
     #[test]
