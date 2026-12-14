@@ -1,10 +1,12 @@
 //! All axum routes.
 
+pub mod admin;
 pub mod characters;
 pub mod dashboard;
 pub mod health;
 pub mod login;
 pub mod proxy;
+pub mod rules;
 pub mod static_assets;
 
 use axum::Router;
@@ -28,6 +30,11 @@ const IMPORT_LIMIT: usize = dnd_companion_core::importexport::MAX_IMPORT_BYTES +
 
 /// Body limit for the offline sync endpoint (small field-level patch lists).
 const SYNC_LIMIT: usize = 64 * 1024;
+
+/// Body limit for the admin re-index trigger (a small form body: the
+/// optional force checkbox) — CWE-400 discipline for the one route that
+/// parses a body outside the character groups.
+const ADMIN_LIMIT: usize = 4 * 1024;
 
 pub fn router(state: AppState) -> Router {
     // Character mutations with form bodies (tight limit).
@@ -61,6 +68,11 @@ pub fn router(state: AppState) -> Router {
         .route("/characters/{id}/sync", post(characters::sync))
         .route_layer(axum::extract::DefaultBodyLimit::max(SYNC_LIMIT));
 
+    // Admin re-index trigger: a small form body (optional force flag).
+    let admin_rebuild = Router::new()
+        .route("/admin/index/rebuild", post(admin::rebuild))
+        .route_layer(axum::extract::DefaultBodyLimit::max(ADMIN_LIMIT));
+
     Router::new()
         // Public routes (see middleware::is_public).
         .route("/healthz", get(health::healthz))
@@ -71,6 +83,11 @@ pub fn router(state: AppState) -> Router {
         // Authenticated routes.
         .route("/", get(dashboard::dashboard))
         .route("/logout", post(login::logout))
+        // Rules index (M3): quick search for the docs panel (any
+        // authenticated user), admin status + re-index (owner-only).
+        .route("/rules/search", get(rules::search))
+        .route("/admin/index", get(admin::index_status))
+        .merge(admin_rebuild)
         .merge(character_forms)
         .merge(character_pages)
         .merge(sync)

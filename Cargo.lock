@@ -368,7 +368,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "dnd-companion-core",
  "dnd-companion-http",
+ "dnd-companion-index",
  "dotenvy",
  "reqwest",
  "rpassword",
@@ -398,6 +400,7 @@ dependencies = [
  "askama",
  "axum",
  "dnd-companion-core",
+ "dnd-companion-index",
  "getrandom 0.3.4",
  "reqwest",
  "serde",
@@ -416,6 +419,18 @@ dependencies = [
 [[package]]
 name = "dnd-companion-index"
 version = "0.1.0"
+dependencies = [
+ "dnd-companion-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "dnd-companion-notes"

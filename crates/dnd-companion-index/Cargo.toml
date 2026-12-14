@@ -8,3 +8,20 @@ repository.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+dnd-companion-core = { path = "../dnd-companion-core", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+time.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# tokio::fs for provider-directory reads inside the async re-index; the
+# runtime itself is provided by the app binary (no network, no server here).
+tokio = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

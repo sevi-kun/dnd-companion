@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>Rules index — dnd-companion</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/htmx.min.js" defer></script>
+    <script src="/static/app.js" defer></script>
+</head>
+<body class="dashboard" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+    <header class="topbar">
+        <h1>Rules index</h1>
+        <span class="user-chip" id="user-chip">{{ username }}</span>
+        <span class="topbar-spacer"></span>
+        <a class="panel-close" href="/" title="Back to the dashboard">Back to dashboard</a>
+    </header>
+
+    <main class="layout admin-page">
+        <section class="pane admin-status">
+            {% if index_running %}
+            <p class="search-hint" role="status">A re-index is running… reload to refresh the counts.</p>
+            {% endif %}
+            <p class="admin-note">Quick search runs on SQLite FTS5 (fully offline). Re-index is manual and
+                idempotent: an unchanged content fingerprint does nothing.
+                Embeddings seam: {% if embeddings_enabled %}enabled (vector search in M4){% else %}off — FTS5 only{% endif %}.</p>
+
+            <h2>Index status</h2>
+            {% if rows.is_empty() %}
+            <p class="admin-note">Nothing indexed yet. Run a re-index after provisioning the 5e.tools volumes.</p>
+            {% endif %}
+            {% for row in rows %}
+            <h3>{{ row.ruleset }}</h3>
+            <table class="index-table">
+                <tr><th>Entities</th><td>{{ row.entity_count }}</td></tr>
+                <tr><th>Last build</th><td>{{ row.last_run_status }} · started {{ row.last_run_started }} · finished {{ row.last_run_finished }} · {{ row.last_run_entities }} entities</td></tr>
+                <tr><th>Fingerprint</th><td><code>{{ row.last_run_fingerprint }}</code></td></tr>
+                <tr><th>By type</th><td>
+                    {% for (t, n) in &row.by_type %}
+                    <span class="type-count">{{ t }}: {{ n }}</span>
+                    {% endfor %}
+                </td></tr>
+            </table>
+            {% endfor %}
+
+            <h2>Source providers</h2>
+            <ul class="provider-list">
+                {% for p in &providers %}
+                <li><code>{{ p }}</code></li>
+                {% endfor %}
+            </ul>
+
+            <form hx-post="/admin/index/rebuild" hx-swap="none">
+                <label class="force-label"><input type="checkbox" name="force" value="yes">
+                    force (rebuild even when the content fingerprint matches)</label>
+                <button type="submit" class="reindex-button">Re-index now</button>
+            </form>
+        </section>
+    </main>
+</body>
+</html>
