@@ -562,7 +562,9 @@ async fn end_to_end_chat_with_citation_and_approved_patch() {
     assert!(body.contains("event: delta"), "{body}");
     assert!(body.contains("event: tool"), "{body}");
     assert!(body.contains("event: proposal"), "{body}");
-    assert!(body.contains("event: done"), "{body}");
+    // Exactly one terminal `done` per turn (the loop's internal Done is not
+    // forwarded — live-verified against a real Ollama, which showed two).
+    assert_eq!(body.matches("event: done").count(), 1, "{body}");
     assert!(body.contains("Testbolt deals 1d6 damage"), "{body}");
 
     // --- persisted: user + assistant messages, citation resolved ---
