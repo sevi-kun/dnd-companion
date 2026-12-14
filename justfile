@@ -41,6 +41,11 @@ test:
 sw-test:
     node crates/dnd-companion-http/tests/sw-shell.test.mjs
 
+# Run the app.js standalone-page wiring smoke (finding #81; CI runs it in
+# the test job next to the SW harness).
+app-test:
+    node crates/dnd-companion-http/tests/app-shell.test.mjs
+
 # Run the application binary on the host (loads the repo-root .env + env
 # overrides; see deploy/.env.example). Host-binary dev mode: the docs and
 # notes panels 502 unless the auxiliary containers run — use `just dev` for

@@ -44,6 +44,11 @@ jobs:
           node-version: 22
       - name: SW shell-scheme tests
         run: node crates/dnd-companion-http/tests/sw-shell.test.mjs
+      # Finding #81: the app.js standalone-page wiring pin (the crash
+      # that killed #58 dropdowns + the offline queue on form pages).
+      # Same node-level harness pattern as the SW one — no browser.
+      - name: app.js wiring smoke
+        run: node crates/dnd-companion-http/tests/app-shell.test.mjs
 
   deny:
     name: cargo-deny
