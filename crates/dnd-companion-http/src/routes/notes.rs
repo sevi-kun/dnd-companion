@@ -26,9 +26,9 @@ use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use dnd_companion_core::note_path::validate_note_path;
 use dnd_companion_notes::diff::{DiffLine, unified_diff};
 use dnd_companion_notes::error::NotesError;
-use dnd_companion_notes::path::validate_note_path;
 use dnd_companion_notes::rest::WritePrecondition;
 
 use crate::characters::CharacterRow;

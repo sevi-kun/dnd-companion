@@ -13,7 +13,7 @@
 //!   their base URL from configuration; no URL part is user- or
 //!   model-controlled beyond the validated note path.
 //! - **Note paths are untrusted input** (CWE-22): every path is validated by
-//!   [`path::validate_note_path`] (relative `*.md` paths of safe segments,
+//!   [`dnd_companion_core::note_path::validate_note_path`] (relative `*.md` paths of safe segments,
 //!   no `..`, no leading `/`, no empty segment) and percent-encoded as a
 //!   whole before it becomes a URL, so it can never escape the space.
 //! - **Writes never happen from the AI loop.** The loop's `write_note` tool
