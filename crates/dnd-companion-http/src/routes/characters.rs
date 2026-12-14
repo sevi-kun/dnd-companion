@@ -97,13 +97,30 @@ fn not_found() -> Response {
     (StatusCode::NOT_FOUND, "character not found").into_response()
 }
 
-/// Loads a character strictly scoped by user.
+/// Loads a character strictly scoped by user. Errors (e.g. a corrupt row)
+/// propagate — they are data-integrity failures, not "not found" (review #34).
 async fn load_owned(
     state: &AppState,
     user_id: i64,
     id: i64,
 ) -> anyhow::Result<Option<CharacterRow>> {
     characters::get_character(state.pool(), user_id, id).await
+}
+
+/// Maps a load to a response-or-row: missing → 404, error → logged 500.
+async fn load_owned_or_resp(
+    state: &AppState,
+    user_id: i64,
+    id: i64,
+) -> Result<CharacterRow, Response> {
+    match load_owned(state, user_id, id).await {
+        Ok(Some(row)) => Ok(row),
+        Ok(None) => Err(not_found()),
+        Err(err) => {
+            tracing::error!(%err, "character load failed (data integrity?)");
+            Err(StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+    }
 }
 
 // --- Create / edit -----------------------------------------------------------
@@ -425,8 +442,9 @@ pub async fn edit_form(
     Extension(CurrentUser(user)): Extension<CurrentUser>,
     Path(id): Path<i64>,
 ) -> Response {
-    let Some(row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-        return not_found();
+    let row = match load_owned_or_resp(&state, user.user_id, id).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
     };
     let sheet = match row.sheet() {
         Ok(s) => s,
@@ -454,8 +472,9 @@ pub async fn update(
     Path(id): Path<i64>,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Response {
-    let Some(row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-        return not_found();
+    let row = match load_owned_or_resp(&state, user.user_id, id).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
     };
     let current = match row.sheet() {
         Ok(s) => s,
@@ -520,17 +539,21 @@ pub async fn activate(
     Extension(CurrentUser(user)): Extension<CurrentUser>,
     Path(id): Path<i64>,
 ) -> Response {
-    if load_owned(&state, user.user_id, id)
-        .await
-        .ok()
-        .flatten()
-        .is_none()
-    {
-        return not_found();
+    if load_owned_or_resp(&state, user.user_id, id).await.is_err() {
+        // distinguish 404 from 500: re-run cheaply via the raw query
+        match load_owned(&state, user.user_id, id).await {
+            Ok(None) => return not_found(),
+            Ok(Some(_)) => {}
+            Err(err) => {
+                tracing::error!(%err, "character load failed (data integrity?)");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
     }
     let _ = characters::set_active_character_id(state.pool(), user.user_id, Some(id)).await;
-    let Some(row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-        return not_found();
+    let row = match load_owned_or_resp(&state, user.user_id, id).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
     };
     match render_pane(&state, user.user_id, &user.csrf_token).await {
         Ok(html) => {
@@ -617,8 +640,9 @@ pub async fn override_(
     Path(id): Path<i64>,
     Form(form): Form<OverrideForm>,
 ) -> Response {
-    let Some(row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-        return not_found();
+    let row = match load_owned_or_resp(&state, user.user_id, id).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
     };
     let mut sheet = match row.sheet() {
         Ok(s) => s,
@@ -659,8 +683,9 @@ pub async fn override_(
     .await
     {
         Ok(characters::UpdateOutcome::Updated) => {
-            let Some(new_row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-                return not_found();
+            let new_row = match load_owned_or_resp(&state, user.user_id, id).await {
+                Ok(row) => row,
+                Err(resp) => return resp,
             };
             let cell = find_cell(&new_row, &form.path, None);
             let tpl = FieldRowTemplate {
@@ -682,8 +707,9 @@ pub async fn override_(
         Ok(characters::UpdateOutcome::Conflict) => {
             // The sheet moved since the form was rendered: re-render the
             // current cell so the user sees the fresh computed value.
-            let Some(fresh) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-                return not_found();
+            let fresh = match load_owned_or_resp(&state, user.user_id, id).await {
+                Ok(row) => row,
+                Err(resp) => return resp,
             };
             let cell = find_cell(
                 &fresh,
@@ -773,8 +799,9 @@ pub async fn export_json(
     Extension(CurrentUser(user)): Extension<CurrentUser>,
     Path(id): Path<i64>,
 ) -> Response {
-    let Some(row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-        return not_found();
+    let row = match load_owned_or_resp(&state, user.user_id, id).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
     };
     let sheet = match row.sheet() {
         Ok(s) => s,
@@ -797,8 +824,9 @@ pub async fn export_md(
     Extension(CurrentUser(user)): Extension<CurrentUser>,
     Path(id): Path<i64>,
 ) -> Response {
-    let Some(row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-        return not_found();
+    let row = match load_owned_or_resp(&state, user.user_id, id).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
     };
     let sheet = match row.sheet() {
         Ok(s) => s,
@@ -1065,8 +1093,9 @@ pub async fn sheet_json(
     Extension(CurrentUser(user)): Extension<CurrentUser>,
     Path(id): Path<i64>,
 ) -> Response {
-    let Some(row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-        return not_found();
+    let row = match load_owned_or_resp(&state, user.user_id, id).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
     };
     match sheet_view::build_sheet_json(&row) {
         Ok(payload) => Json(payload).into_response(),
@@ -1106,8 +1135,9 @@ pub async fn sync(
     Path(id): Path<i64>,
     axum::Json(req): axum::Json<SyncRequest>,
 ) -> Response {
-    let Some(row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-        return not_found();
+    let row = match load_owned_or_resp(&state, user.user_id, id).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
     };
     if req.base_revision != row.revision {
         let sheet = row
@@ -1182,8 +1212,9 @@ pub async fn sync(
     .await
     {
         Ok(characters::UpdateOutcome::Updated) => {
-            let Some(new_row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-                return not_found();
+            let new_row = match load_owned_or_resp(&state, user.user_id, id).await {
+                Ok(row) => row,
+                Err(resp) => return resp,
             };
             let mut resp = Json(SyncOk {
                 revision: new_row.revision,
@@ -1202,8 +1233,9 @@ pub async fn sync(
             // Lost the race between our load and the atomic UPDATE: re-read
             // the row and answer with the FRESH revision + current sheet so
             // the client rebases against real data (mirrors override_).
-            let Some(fresh) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-                return not_found();
+            let fresh = match load_owned_or_resp(&state, user.user_id, id).await {
+                Ok(row) => row,
+                Err(resp) => return resp,
             };
             let sheet = fresh
                 .sheet()
@@ -1241,8 +1273,9 @@ pub async fn print(
     Extension(CurrentUser(user)): Extension<CurrentUser>,
     Path(id): Path<i64>,
 ) -> Response {
-    let Some(row) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
-        return not_found();
+    let row = match load_owned_or_resp(&state, user.user_id, id).await {
+        Ok(row) => row,
+        Err(resp) => return resp,
     };
     match sheet_view::build_sheet_view(&row) {
         Ok(view) => templates::render(PrintTemplate { view }),
