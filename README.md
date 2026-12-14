@@ -193,8 +193,10 @@ Inside the distrobox:
   - **Homebrew drop folder**: ingest a folder of 5etools-format homebrew
     JSON by adding one config entry — `DND_RULES_SOURCES_EXTRA` in
     `deploy/.env` (see `deploy/.env.example` and the commented mount in
-    `deploy/compose.yaml`) — then re-index. No code changes; remove the
-    entry and re-index to purge the homebrew entities.
+    `deploy/compose.yaml`) — then re-index. No ingestion-pipeline changes are needed for homebrew
+    (the only M6-era ingestion-crate changes are the shared identity-field
+    hardening and the extraction-v3 fingerprint salt); remove the entry and
+    re-index to purge the homebrew entities.
   - **Automatic re-index detection**: re-index is fingerprint-keyed and
     idempotent — `deploy/update.sh` invokes it after every update; an
     unchanged index is a no-op, changed content (or a changed
