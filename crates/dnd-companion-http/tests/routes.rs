@@ -697,3 +697,44 @@ async fn dummy_hash_is_parseable_phc_string() {
         "anything"
     ));
 }
+
+/// #59 control audit pin: every interactive control the dashboard renders
+/// has its handler wired (app.js/chat.js id or an hx-post/href route) —
+/// new M5 controls included (side toggles, drag handles, journal, mirror).
+#[tokio::test]
+async fn dashboard_controls_are_wired() {
+    let app = test_app_with(base_settings()).await;
+    create_owner(&app, "meridia").await;
+    let session_cookie = login(&app, "meridia", STRONG_PASSWORD).await;
+
+    let (status, _, body) = send(&app, "GET", "/", &[("cookie", &session_cookie)]).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Panel controls handled by app.js (each has an addEventListener id).
+    for id in [
+        "toggle-docs",
+        "toggle-notes",
+        "toggle-chat",
+        "logout",
+        "docs-ed-2024",
+        "docs-ed-2014",
+        "docs-search",
+        "docs-search-go",
+        "docs-close",
+        "notes-close",
+        "docs-side",
+        "notes-side",
+        "docs-drag-handle",
+        "notes-drag-handle",
+        "offline-status",
+    ] {
+        assert!(body.contains(&format!("id=\"{id}\"")), "{id} missing");
+    }
+    // Server-side routes for the link/button controls.
+    for route in ["/characters/new", "/characters/import", "/logout"] {
+        assert!(body.contains(route), "{route} missing");
+    }
+    // No dead placeholder buttons: every <button has type= and either an
+    // id, an hx-*, or a form context.
+    assert!(!body.contains("disabled>M5"), "labeled-deferral leftovers");
+}

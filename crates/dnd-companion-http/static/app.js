@@ -22,8 +22,8 @@
     const LS_KEY = "dnd-panel-state-v1";
 
     const state = {
-        docs: { open: false, edition: "2024", editionPinned: false, width: null, url: {} },
-        notes: { open: false, width: null, url: null },
+        docs: { open: false, edition: "2024", editionPinned: false, width: null, side: "right", url: {} },
+        notes: { open: false, width: null, side: "right", url: null },
         chat: { open: false, x: null, y: null, w: null, h: null, width: null },
     };
 
@@ -63,9 +63,27 @@
         setPanel("notes", state.notes.open);
         setPanel("chat", state.chat.open);
         setEdition(currentEdition(), false);
+        applySide("docs", state.docs.side);
+        applySide("notes", state.notes.side);
         if (state.docs.width) applyWidth("docs-panel", state.docs.width);
         if (state.notes.width) applyWidth("notes-panel", state.notes.width);
         applyChatGeom();
+    }
+
+    // Per-panel left/right side (issue #62), persisted like the other
+    // panel state. Panels on the same side stack side-by-side (docs keeps
+    // the outer edge via DOM order).
+    function applySide(name, side) {
+        state[name].side = side === "left" ? "left" : "right";
+        const panel = $(name + "-panel");
+        if (!panel) return;
+        panel.classList.toggle("pinned-left", state[name].side === "left");
+        panel.classList.toggle("pinned-right", state[name].side === "right");
+        saveState();
+    }
+
+    function toggleSide(name) {
+        applySide(name, state[name].side === "right" ? "left" : "right");
     }
 
     // Floating chat window geometry (M4): persisted in the same
@@ -612,6 +630,10 @@
         $("toggle-chat").addEventListener("click", () => setPanel("chat", !state.chat.open));
         $("docs-close").addEventListener("click", () => setPanel("docs", false));
         $("notes-close").addEventListener("click", () => setPanel("notes", false));
+        $("docs-side").addEventListener("click", () => toggleSide("docs"));
+        $("notes-side").addEventListener("click", () => toggleSide("notes"));
+        wireDragHandle("docs");
+        wireDragHandle("notes");
         // Manual edition choice pins the toggle (spec §4.3: it still defaults
         // to the active character's ruleset until pinned).
         $("docs-ed-2024").addEventListener("click", () => setEdition("2024", true, true));
@@ -638,6 +660,52 @@
             });
         }
 
+        // Edge drag-resize (issue #62): pointer drag on the handle; the
+        // ± buttons and the handle's arrow keys remain the keyboard paths
+        // (spec §6).
+        function wireDragHandle(name) {
+            const handle = $(name + "-drag-handle");
+            const panel = $(name + "-panel");
+            if (!handle || !panel) return;
+            handle.addEventListener("pointerdown", (event) => {
+                event.preventDefault();
+                handle.setPointerCapture(event.pointerId);
+                const startX = event.clientX;
+                const startWidth = panel.getBoundingClientRect().width;
+                const startSide = state[name].side;
+                const move = (ev) => {
+                    const delta = startSide === "right"
+                        ? ev.clientX - startX   // dragging the left edge left = wider
+                        : startX - ev.clientX; // pinned left: dragging right edge right = wider
+                    const next = Math.max(240, Math.min(760, startWidth - delta));
+                    panel.style.width = next + "px";
+                };
+                const up = (ev) => {
+                    handle.releasePointerCapture(ev.pointerId);
+                    handle.removeEventListener("pointermove", move);
+                    handle.removeEventListener("pointerup", up);
+                    handle.removeEventListener("pointercancel", up);
+                    state[name].width = Math.round(panel.getBoundingClientRect().width);
+                    saveState();
+                    ev.preventDefault();
+                };
+                handle.addEventListener("pointermove", move);
+                handle.addEventListener("pointerup", up);
+                handle.addEventListener("pointercancel", up);
+            });
+            // Keyboard resize on the handle (the buttons stay too).
+            handle.addEventListener("keydown", (event) => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                const delta = event.key === "ArrowLeft" ? -40 : 40;
+                const current = panel.getBoundingClientRect().width;
+                const next = Math.max(240, Math.min(760, current + delta));
+                panel.style.width = next + "px";
+                state[name].width = Math.round(next);
+                saveState();
+            });
+        }
+
         // Keyboard shortcuts (spec §6: everything reachable without a mouse).
         document.addEventListener("keydown", (event) => {
             if (event.target instanceof HTMLInputElement ||
@@ -651,8 +719,94 @@
             }
         });
 
+        wireStandardArray();
         wireIframePersistence();
         wireOffline();
+    }
+
+    // --- Standard-array ability assignment (issue #58) -------------------------
+    //
+    // When the creation method is "standard array", the six number inputs
+    // become per-ability dropdowns constrained to the array [15,14,13,12,10,8],
+    // each value usable exactly once (options used elsewhere are disabled).
+    // Manual and point-buy keep the number inputs; the server validates the
+    // permutation either way (core abilities.rs).
+
+    function wireStandardArray() {
+        const method = document.querySelector('select[name="ability_method"]');
+        if (!method) return; // edit form or no method step
+        const grid = method.closest("fieldset").querySelector(".score-grid");
+        if (!grid) return;
+        const ARRAY = [15, 14, 13, 12, 10, 8];
+        const ABILITIES = ["str", "dex", "con", "int", "wis", "cha"];
+
+        const currentScores = () => ABILITIES.map((ab) => {
+            const el = grid.querySelector('[name="score_' + ab + '"]');
+            return el ? el.value : "";
+        });
+
+        const rebuildSelects = () => {
+            const values = currentScores();
+            // Assign the array in order to abilities that don't already
+            // hold an array value (first switch pre-fills 15..8).
+            const used = new Set(ARRAY.filter((v) => values.includes(String(v))));
+            grid.innerHTML = "";
+            ABILITIES.forEach((ab, i) => {
+                let value = values[i];
+                if (!ARRAY.includes(Number(value))) {
+                    value = String(ARRAY.find((v) => !used.has(v)) ?? "");
+                    if (value) used.add(Number(value));
+                }
+                const label = document.createElement("label");
+                const select = document.createElement("select");
+                select.name = "score_" + ab;
+                select.dataset.scoreSelect = "1";
+                for (const v of ARRAY) {
+                    const option = document.createElement("option");
+                    option.value = String(v);
+                    option.textContent = String(v);
+                    select.append(option);
+                }
+                select.value = value;
+                select.addEventListener("change", refreshOptions);
+                label.append(document.createTextNode(ab + " "), select);
+                grid.append(label);
+            });
+            refreshOptions();
+        };
+
+        const refreshOptions = () => {
+            const selects = Array.from(grid.querySelectorAll("select[data-score-select]"));
+            const taken = selects.map((sel) => sel.value);
+            for (const sel of selects) {
+                for (const option of sel.options) {
+                    option.disabled = option.value !== sel.value && taken.includes(option.value);
+                }
+            }
+        };
+
+        const rebuildInputs = () => {
+            const values = currentScores();
+            grid.innerHTML = "";
+            ABILITIES.forEach((ab, i) => {
+                const label = document.createElement("label");
+                const input = document.createElement("input");
+                input.type = "number";
+                input.name = "score_" + ab;
+                input.min = "1";
+                input.max = "30";
+                input.required = true;
+                input.value = values[i] || "";
+                label.append(document.createTextNode(ab + " "), input);
+                grid.append(label);
+            });
+        };
+
+        method.addEventListener("change", () => {
+            if (method.value === "standard_array") rebuildSelects();
+            else rebuildInputs();
+        });
+        if (method.value === "standard_array") rebuildSelects();
     }
 
     function registerServiceWorker() {
