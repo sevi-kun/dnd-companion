@@ -7,9 +7,20 @@
 -- SQLite cannot ALTER a CHECK constraint, so the table is rebuilt:
 -- create with the widened source CHECK, copy every row verbatim
 -- (ids and statuses survive), drop the old table, rename, recreate the
--- two indexes from migration 0005. A previous app version still reads
--- the rebuilt table fine (it simply never writes the new source values),
--- which keeps the rollback story (README "Updating") intact.
+-- two indexes from migration 0005.
+--
+-- Rollback semantics (finding #78's correction): the REBUILT TABLE is
+-- schema-compatible with older binaries (the CHECK was only widened),
+-- but an OLDER BINARY refuses to start on a database carrying a newer
+-- applied migration — sqlx's migrate validation fails with
+-- VersionMissing ("migration 0006 was previously applied but is
+-- missing") unless ignore_missing is set, and db::migrate deliberately
+-- keeps the default (ignore_missing: false): silently running an old
+-- binary against a newer schema hides the very drift the check exists
+-- to catch. So the rollback story is the README's documented one:
+-- previous image + restored data/ backup. (The rebuild itself is
+-- transactional — sqlx runs each migration in a transaction — so a
+-- failure mid-rebuild rolls back and cannot lose rows.)
 
 CREATE TABLE note_proposals_m6 (
     id              INTEGER PRIMARY KEY,
