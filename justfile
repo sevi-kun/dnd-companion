@@ -36,6 +36,11 @@ build:
 test:
     cargo test --workspace
 
+# Run the SW session-aware shell-scheme tests (finding #72; CI runs them
+# in the test job too). Needs node >= 19 on PATH (the global webcrypto).
+sw-test:
+    node crates/dnd-companion-http/tests/sw-shell.test.mjs
+
 # Run the application binary on the host (loads the repo-root .env + env
 # overrides; see deploy/.env.example). Host-binary dev mode: the docs and
 # notes panels 502 unless the auxiliary containers run — use `just dev` for
