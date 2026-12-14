@@ -9,7 +9,7 @@
 //! index fully intact and readable.
 
 use askama::Template;
-use axum::extract::State;
+use axum::extract::{Form, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use dnd_companion_index::RulesetStatus;
@@ -117,12 +117,24 @@ pub async fn index_status(
     })
 }
 
+/// The admin form's optional force checkbox (`force=yes` when checked;
+/// absent/empty means a normal, idempotent re-index).
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct RebuildForm {
+    #[serde(default)]
+    pub force: Option<String>,
+}
+
 /// Triggers a background re-index (owner-only; CSRF is the central
 /// middleware's — this is a POST). Answers 202 with `HX-Refresh` so
-/// the status page reloads; 409 if a rebuild is already running.
+/// the status page reloads; 409 if a rebuild is already running. The
+/// admin form posts urlencoded (an empty body is a normal, idempotent
+/// re-index); a checked force box (`force=yes`) skips the fingerprint
+/// no-op detection (review finding #41).
 pub async fn rebuild(
     State(state): State<AppState>,
     axum::Extension(CurrentUser(user)): axum::Extension<CurrentUser>,
+    Form(form): Form<RebuildForm>,
 ) -> Response {
     if let Some(denied) = require_owner(&user) {
         return denied;
@@ -130,11 +142,12 @@ pub async fn rebuild(
     if !state.begin_index_run() {
         return (StatusCode::CONFLICT, "a re-index is already running").into_response();
     }
+    let force = form.force.as_deref().is_some_and(|v| !v.is_empty());
     let pool = state.pool().clone();
     let providers = state.index().providers.clone();
     let task_state = state.clone();
     tokio::spawn(async move {
-        let result = dnd_companion_index::reindex(&pool, &providers).await;
+        let result = dnd_companion_index::reindex(&pool, &providers, force).await;
         match result {
             Ok(report) => {
                 for r in &report.rulesets {

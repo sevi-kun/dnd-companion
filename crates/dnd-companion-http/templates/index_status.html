@@ -53,6 +53,8 @@
             </ul>
 
             <form hx-post="/admin/index/rebuild" hx-swap="none">
+                <label class="force-label"><input type="checkbox" name="force" value="yes">
+                    force (rebuild even when the content fingerprint matches)</label>
                 <button type="submit" class="reindex-button">Re-index now</button>
             </form>
         </section>

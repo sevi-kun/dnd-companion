@@ -18,6 +18,7 @@ use dnd_companion_http::auth::{self, LoginRateLimiter};
 use dnd_companion_http::state::{AppState, HttpSettings, IndexSettings};
 use dnd_companion_http::{CSRF_HEADER, router};
 use dnd_companion_index::SourceProvider;
+use sqlx::Row;
 use tower::ServiceExt;
 use url::Url;
 
@@ -173,7 +174,7 @@ async fn create_user(app: &TestApp, name: &str, role: &str) {
 }
 
 async fn index_fixture(app: &TestApp) {
-    dnd_companion_index::reindex(&app.pool, &fixture_providers())
+    dnd_companion_index::reindex(&app.pool, &fixture_providers(), false)
         .await
         .unwrap();
 }
@@ -264,11 +265,16 @@ async fn admin_index_is_owner_only() {
     let (status, _, body) = send_empty(&app, "GET", "/admin/index", &[("cookie", &friend)]).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "got: {body}");
     let friend_csrf = csrf_of(&app, &friend).await;
-    let (status, _, _) = send_empty(
+    let (status, _, _) = send(
         &app,
         "POST",
         "/admin/index/rebuild",
-        &[("cookie", &friend), (CSRF_HEADER, &friend_csrf)],
+        &[
+            ("cookie", &friend),
+            (CSRF_HEADER, &friend_csrf),
+            ("content-type", "application/x-www-form-urlencoded"),
+        ],
+        Body::from(""),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -299,12 +305,18 @@ async fn rebuild_is_csrf_protected_and_triggers_reindex() {
         send_empty(&app, "POST", "/admin/index/rebuild", &[("cookie", &owner)]).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // With CSRF → 202, and the background rebuild populates the index.
-    let (status, headers, _) = send_empty(
+    // With CSRF → 202, and the background rebuild populates the index
+    // (the admin form posts urlencoded; an empty body = no force).
+    let (status, headers, _) = send(
         &app,
         "POST",
         "/admin/index/rebuild",
-        &[("cookie", &owner), (CSRF_HEADER, &csrf)],
+        &[
+            ("cookie", &owner),
+            (CSRF_HEADER, &csrf),
+            ("content-type", "application/x-www-form-urlencoded"),
+        ],
+        Body::from(""),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED);
@@ -324,4 +336,53 @@ async fn rebuild_is_csrf_protected_and_triggers_reindex() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(found, "background re-index should have populated the index");
+}
+
+#[tokio::test]
+async fn rebuild_force_flag_skips_the_noop_detection() {
+    let app = test_app().await;
+    index_fixture(&app).await;
+    create_user(&app, "owner", "owner").await;
+    let owner = login(&app, "owner", STRONG_PASSWORD).await;
+    let csrf = csrf_of(&app, &owner).await;
+
+    // The index is up to date (a normal reindex is a no-op); the force
+    // checkbox (review finding #41) must still rebuild: post force=yes
+    // and confirm a fresh ok run row lands for each ruleset.
+    let before: i64 = sqlx::query("SELECT COUNT(*) AS n FROM index_runs WHERE status = 'ok'")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+        .get("n");
+    let (status, _, _) = send(
+        &app,
+        "POST",
+        "/admin/index/rebuild",
+        &[
+            ("cookie", &owner),
+            (CSRF_HEADER, &csrf),
+            ("content-type", "application/x-www-form-urlencoded"),
+        ],
+        Body::from("force=yes"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    // Wait for the forced background rebuild to record its run rows.
+    let mut new_runs = 0;
+    for _ in 0..100 {
+        let after: i64 = sqlx::query("SELECT COUNT(*) AS n FROM index_runs WHERE status = 'ok'")
+            .fetch_one(&app.pool)
+            .await
+            .unwrap()
+            .get("n");
+        if after >= before + 2 {
+            new_runs = after - before;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        new_runs, 2,
+        "forced rebuild must write a run row per ruleset"
+    );
 }

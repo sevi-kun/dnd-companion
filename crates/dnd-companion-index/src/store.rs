@@ -104,10 +104,23 @@ fn now_rfc3339() -> Result<String, StoreError> {
     Ok(formatted)
 }
 
+/// The extraction logic's own version, salted into every content
+/// fingerprint (review finding #41): a re-index must rebuild unchanged
+/// sources when ingestion logic changes, not only when the source files
+/// do. Bump this whenever extraction changes (this fix pass bumped it to
+/// v2 for the #38/#39/#40 tag-stripping fixes; the pre-fix extraction was
+/// effectively v1 and unsalted). `CARGO_PKG_VERSION` is bundled too, so a
+/// release also rotates fingerprints — intentional: re-extracting after an
+/// upgrade is safe and costs seconds.
+const EXTRACTION_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "|extraction-v2");
+
 /// Computes the content fingerprint for one scanned provider set:
-/// SHA-256 over the sorted `(tag, rel_path, sha256)` material.
+/// SHA-256 over the extraction version followed by the sorted
+/// `(tag, rel_path, sha256)` material.
 pub fn fingerprint(providers: &[provider::ScannedProvider], ruleset: Ruleset) -> String {
     let mut material = String::new();
+    material.push_str(EXTRACTION_VERSION);
+    material.push('\n');
     for p in providers.iter().filter(|p| p.ruleset == ruleset) {
         for file in &p.files {
             material.push_str(&p.tag);
@@ -149,12 +162,19 @@ async fn last_ok_fingerprints(
 /// ruleset are ingested together (all their entities share the ruleset
 /// tag); their provider tags appear in the fingerprint.
 ///
+/// `force` skips the no-op detection and rebuilds every configured
+/// ruleset (`dnd-companion reindex --force`; the admin form's force
+/// checkbox) — the manual escape hatch when extraction logic changed
+/// between releases. The stored run rows always carry the fresh
+/// (salted) fingerprint, so a later normal re-index is a no-op again.
+///
 /// Ingestion reads only the configured provider roots (CWE-22), parses
 /// strictly with per-file and per-entity size limits (CWE-94), and never
 /// touches the network or shells out (CWE-918/78).
 pub async fn reindex(
     pool: &sqlx::SqlitePool,
     providers: &[SourceProvider],
+    force: bool,
 ) -> Result<ReindexReport, StoreError> {
     provider::validate_providers(providers).map_err(|e| sqlx::Error::Configuration(e.into()))?;
 
@@ -186,9 +206,10 @@ pub async fn reindex(
     let mut changed: Vec<(Ruleset, String)> = Vec::new();
     for ruleset in &rulesets {
         let fp = fingerprint(&scanned, *ruleset);
-        let unchanged = previous
-            .get(ruleset)
-            .is_some_and(|(prev_fp, _)| *prev_fp == fp);
+        let unchanged = !force
+            && previous
+                .get(ruleset)
+                .is_some_and(|(prev_fp, _)| *prev_fp == fp);
         reports.push(RulesetReport {
             ruleset: *ruleset,
             fingerprint: fp.clone(),
