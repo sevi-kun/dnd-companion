@@ -98,7 +98,9 @@ impl ObjSpec {
             ObjSpec::Abilities => &["str", "dex", "con", "int", "wis", "cha"],
             ObjSpec::AbilityScore => &["score"],
             ObjSpec::ClassEntry => &["ref", "level", "subclass"],
-            ObjSpec::AttackRow => &["name", "ability", "proficient", "damage", "bonus_override"],
+            // Mirrors the AttackRow struct exactly (bonus overrides live in
+            // `overrides["attacks.<i>.bonus"]`, not on the row — review #32).
+            ObjSpec::AttackRow => &["name", "ability", "proficient", "damage"],
             ObjSpec::InventoryItem => &["ref", "qty", "notes", "weight_lb"],
             ObjSpec::Currency => &["cp", "sp", "ep", "gp", "pp"],
             ObjSpec::HitPoints => &["max", "current", "temporary"],
@@ -669,6 +671,34 @@ mod tests {
         assert_eq!(outcome.sheet, sheet);
         // and re-export is byte-identical to the original export
         assert_eq!(export_json(&outcome.sheet), export_json(&sheet));
+    }
+
+    #[test]
+    fn attack_row_bonus_override_is_quarantined_not_rejected() {
+        // The stale key from the pre-#decision-3 design must quarantine with
+        // a warning (like any unknown field), not hard-reject the import.
+        let mut v = sheet_value(&sample_sheet());
+        v["attacks"] = serde_json::json!([{
+            "name": "Slam",
+            "ability": "str",
+            "proficient": true,
+            "damage": "",
+            "bonus_override": 99
+        }]);
+        let bytes = serde_json::to_vec_pretty(&v).unwrap();
+        let outcome = validate_import(&bytes).unwrap();
+        assert_eq!(outcome.warnings.len(), 1);
+        assert!(outcome.warnings[0].contains("attacks[0].bonus_override"));
+        assert_eq!(outcome.sheet.attacks[0].name, "Slam");
+        // the quarantined key did not leak into overrides (sample_sheet
+        // already has armor_class=13 there)
+        assert!(
+            !outcome
+                .sheet
+                .overrides
+                .keys()
+                .any(|k| k.starts_with("attacks."))
+        );
     }
 
     #[test]
