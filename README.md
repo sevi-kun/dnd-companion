@@ -5,13 +5,15 @@ A self-hosted web application for playing D&D 5e (2014 rules) and D&D 5.5e
 assistant, embedding the 5e.tools documentation sites and a SilverBullet notes
 space as panels. Built with Rust, axum, HTMX, and SQLite.
 
-**Status:** M1 — skeleton + deployment. The app runs (login, dashboard
-shell with the docs and notes panels behind one origin) and the rootless
-Podman stack is defined. Character sheets, the rules index, and the AI
-arrive with M2–M4. The product spec lives in
+**Status:** M5 — notes + AI polish. The full stack runs: character sheets,
+the rules index, the AI assistant with tool calling and approval-gated
+proposals, and the notes integration (search/read through silverbullet-mcp,
+approval-gated note writes, the journal command, the markdown sheet
+mirror). Remaining: M6 extensions. The product spec lives in
 [`docs/SPEC.md`](docs/SPEC.md), the architecture (with ADRs and the threat
-model) in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Development
-proceeds in milestones M1–M6 tracked in the GitHub milestones and issues.
+model) in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and per-milestone
+build logs in [`docs/SESSIONS/`](docs/SESSIONS) (the M5 one documents the
+verification evidence for everything below).
 
 ## Development
 
@@ -22,19 +24,81 @@ as the recipe runner.
 ```
 just build       # build all crates
 just test        # run the test suite
-just run          # run the app (loads .env + env overrides; see deploy/.env.example)
-just fmt          # format code
-just fmt-check    # verify formatting without writing
-just clippy       # lint exactly like CI (warnings are errors)
-just image        # build the app container image
-just stack-up     # bring the podman-compose stack up
-just stack-down   # tear the stack down
-just update       # run deploy/update.sh (pull, rebuild, restart, verify)
+just run         # host-binary mode (loads the repo-root .env)
+just fmt / fmt-check / clippy
+just dev         # ONE COMMAND: full local stack (containers + app), see below
+just dev-init    # first-run init: owner account + rules re-index
+just dev-down    # tear the dev stack down (data is preserved)
+just image       # build the app container image (git-SHA-stamped)
+just update      # run deploy/update.sh (pull, rebuild, restart, verify)
 ```
 
-Running the app locally needs a database location and upstream addresses —
-copy `deploy/.env.example`, point `DND_DATA_DIR` at a local folder and the
-upstream URLs at your dev instances, then `just run`. First account:
+### One-command local dev (`just dev`)
+
+Local dev is no more complicated than production (issue #63): the
+auxiliaries (both 5e.tools static sites, SilverBullet, silverbullet-mcp)
+run as containers and the app runs as a container too, all from the
+tracked `deploy/compose.yaml`. From a fresh clone:
+
+```console
+just dev          # generates deploy/.env on first run, builds the image
+                  # if stale, brings the stack up, waits for health,
+                  # prints the URL (http://127.0.0.1:8088/)
+just dev-init    # creates the owner account (password printed) + re-indexes
+```
+
+It works from inside a distrobox **and** from a plain host shell: the
+justfile detects distrobox by the `$container`/`$DISTROBOX` markers and
+routes podman through `distrobox-host-exec` only then (`just podman-which`
+shows the resolved command).
+
+Details worth knowing:
+
+- **Two env files, on purpose.** `just dev` generates/refreshes the
+  *container-mode* `deploy/.env` from `deploy/.env.example`
+  (`DND_HTTP_ADDR=0.0.0.0:8088`, `DND_DATA_DIR=/var/lib/dnd-companion`,
+  `DND_STACK_DIR=$HOME/dnd-stack`) and never reads the repo-root `.env`
+  that `just run` (host-binary mode) loads. Feeding the host-dev `.env` to
+  the containers crashes the app against paths that do not exist in the
+  image (exit-1 crash loop, SQLite "unable to open database file").
+- **Machine-neutral tracked files.** Every compose host path derives from
+  the single `DND_STACK_DIR` key; no local edits to tracked files, ever.
+  Experiments go in the untracked `deploy/compose.local.yaml`
+  (`-f deploy/compose.yaml -f deploy/compose.local.yaml`), which is
+  gitignored precisely because it contains private host paths.
+- **Distrobox path visibility.** Podman executes on the *host*; a path
+  created inside the distrobox is container-local and invisible to it.
+  Only host-visible paths work for bind mounts — which is why the local
+  layout lives under `$HOME` (`DND_STACK_DIR=$HOME/dnd-stack`) and why no
+  recipe ever hardcodes a home path.
+- **DAC trap (700-mode `$HOME`).** Rootless containers map subordinate
+  UIDs that cannot traverse a mode-700 home: bind mounts under it fail
+  with EACCES even though the files are world-readable. `just dev` warns
+  with the fix (chmod 755 `$HOME`, or move `DND_STACK_DIR`).
+- **SELinux stale-label trap.** `:z` relabeling runs only at container
+  start, so content swapped under a running stack keeps stale labels and
+  the docs containers 403. `just dev` always recreates
+  (`--force-recreate`); if you swap 5etools content under a manually
+  started stack, recreate it too.
+- **Proxied panels degrade gracefully.** If a backend container is down,
+  the docs/notes panels show a "Backend not running — start the stack
+  with `just dev`" page instead of a raw 502 inside the iframe.
+
+**SilverBullet one-time quickstart (local):** open the published
+SilverBullet port (`http://127.0.0.1:8092/`) — a fresh space redirects to
+`/.setup/` (expected, not a bug): create the admin account, create the
+campaign space with **prefix `/notes`**, then issue a Dashboard API token
+and set it as `SB_AUTH_TOKEN` **and** `DND_SILVERBULLET_AUTH_TOKEN` in
+`deploy/.env` (and the MCP token pair likewise). Recreate the stack
+(`just dev`) so the app and silverbullet-mcp pick the tokens up. The
+notes panel (`N`) and the AI note tools work from then on.
+
+### Running the app binary directly (host mode)
+
+`just run` starts only the app (`cargo run`) — the docs and notes panels
+show their "backend not running" state unless the auxiliaries are up
+(`just dev`). It loads the repo-root `.env` + environment overrides; see
+`deploy/.env.example` for every key. First account:
 
 ```console
 printf 'choose-a-long-password\nchoose-a-long-password\n' \
@@ -42,19 +106,6 @@ printf 'choose-a-long-password\nchoose-a-long-password\n' \
 ```
 
 Accounts are invite-only (owner CLI; no registration route exists).
-
-### AI assistant (M4)
-
-The floating chat window (top bar “Chat”, or `C`) talks to the configured
-Ollama endpoint (`DND_LLM_ENDPOINT`/`DND_LLM_MODEL`; the browser never sees
-them — all AI traffic flows through the app). It is grounded in the rules
-index: answers cite `[Name|SOURCE]`, resolved against the index and rendered
-as deep links that open the docs panel. Sheet changes are proposed as
-diffs and applied only after explicit approval (never automatically). If
-the endpoint is down, the chat shows a clear offline state and the rest of
-the app is unaffected. Optional vector search over the index:
-`DND_LLM_EMBEDDINGS_ENABLED=true` (writes embeddings in the background;
-`dnd-companion embed` runs it synchronously; a re-index clears stale vectors).
 
 ### Distrobox setup (spec §5.6)
 
@@ -88,14 +139,43 @@ Inside the distrobox:
 - **Podman**: podman runs on the host, so every podman call from inside the
   distrobox goes through `distrobox-host-exec podman …`. The justfile
   detects this automatically — `just podman-which` prints the command it
-  will use. Image and stack recipes arrive with M1.
+  will use.
+
+## Using the app
+
+- **Dashboard** (`D`, `N`, `C` toggle the panels): the active character
+  sheet in the middle; the docs panel (2014/2024 toggle, quick search with
+  hash deep links); the notes panel; the floating AI chat. Panels
+  drag-resize from their inner edge (the ± buttons and arrow keys on the
+  handle remain the keyboard paths), sit flush to the viewport edge, and
+  can be moved left/right (⇄).
+- **Character sheets**: fully manual creation and editing; computed values
+  are visually distinct and every one is overridable. The standard-array
+  method constrains the six scores to the array, one value each. Import
+  and export as JSON (lossless) or markdown.
+- **AI assistant** (M4): grounded in the rules index with clickable
+  citations; proposes sheet changes as diffs, applied only on explicit
+  approval. Optional vector search: `DND_LLM_EMBEDDINGS_ENABLED=true`.
+- **Notes** (M5): the chat's `search_notes`/`read_note` tools run live
+  against the campaign space through silverbullet-mcp. **Every note write
+  is approval-gated**: a `write_note` tool call, the **"Journal this
+  session"** button (a dated digest of the conversation and its sheet
+  changes, appended as a session section), and the sheet pane's
+  **"Mirror to notes"** button each create a proposal card with a
+  before/after preview — nothing is written to the space until you
+  approve it; rejecting writes nothing, and a page that changed since the
+  proposal is surfaced as a conflict, never silently overwritten. The
+  space layout stays simple: `journal/YYYY-MM-DD.md` pages and
+  `characters/<slug>.md` mirrors.
 
 ## Deployment and privacy
 
 This is a **public open-source project**: no private information (LAN
-addresses, personal hostnames, tokens, real user data) may be committed
-anywhere — code, docs, commit messages, or issues. CI runs gitleaks on every
-push.
+addresses, personal hostnames, tokens, real user data, **or private
+filesystem paths**) may be committed anywhere — code, docs, commit
+messages, or issues. CI runs gitleaks on every push; the project's
+privacy discipline additionally greps diffs for host paths (gitleaks does
+not catch those).
 
 Deployment-specific values live in:
 
@@ -108,7 +188,7 @@ Deployment-specific values live in:
 ### Stack layout (rootless Podman, spec §5.4)
 
 ```
-/opt/dnd-companion/            # suggested root; any host path works
+/opt/dnd-companion/            # suggested deployment root (DND_STACK_DIR default)
 ├── .env                       # gitignored; copy of deploy/.env.example
 ├── src/                       # git checkout of this repository
 ├── data/                      # dnd data bind mount (SQLite + exports)
@@ -118,8 +198,12 @@ Deployment-specific values live in:
 └── rollback/                  # update.sh digests + git SHAs for rollback
 ```
 
+(For the local dev stack, `just dev` sets `DND_STACK_DIR=$HOME/dnd-stack`
+with the same sub-layout; everything below applies identically.)
+
 Five containers on one rootless Podman network (quadlet units in
-`deploy/quadlet/`, or `deploy/compose.yaml`):
+`deploy/quadlet/` are the production path; `deploy/compose.yaml` is the
+local/compose path):
 
 | Container | Image | LAN port | Notes |
 | --- | --- | --- | --- |
@@ -127,7 +211,7 @@ Five containers on one rootless Podman network (quadlet units in
 | 5etools-2014-static | nginx:1.28-alpine | 8090 | serves the 2014 clone read-only |
 | 5etools-2024-static | nginx:1.28-alpine | 8091 | serves the 2024 clone read-only |
 | silverbullet | zefhemel/silverbullet:3.0.1 | 8092 | space bind-mounted; wizard once |
-| silverbullet-mcp | ghcr.io/ahmad-a0/silverbullet-mcp:v1.3.0 | 8093 | token-authenticated; used from M4 |
+| silverbullet-mcp | ghcr.io/ahmad-a0/silverbullet-mcp:v1.3.0 | 8093 | token-authenticated (needs `MCP_TOKEN`) |
 
 Ollama is **not** part of this stack (already running on the LAN; the app
 connects to the configured address and never exposes it to the browser).
@@ -142,7 +226,9 @@ connects to the configured address and never exposes it to the browser).
    Note the raw `SB_AUTH_TOKEN=` / `MCP_TOKEN=` keys near the bottom: the
    silverbullet-mcp container reads those directly from the same `.env`
    (keep them equal to their `DND_*` twins — the mcp server refuses to
-   start without `MCP_TOKEN`).
+   start without `MCP_TOKEN`). The deployment-host compose layout uses
+   the `DND_STACK_DIR` default; the quadlet units keep their own
+   `Volume=` host paths (adjust once, below).
 3. Clone the 5e.tools mirrors (the two `-img` repositories are large;
    skip them until you want images, then clone them into `img/`):
    ```console
@@ -154,16 +240,19 @@ connects to the configured address and never exposes it to the browser).
 5. Install the quadlet units: copy `deploy/quadlet/*` to
    `~/.config/containers/systemd/`, adjust the `EnvironmentFile=` and
    `Volume=` host paths to your layout, then `systemctl --user daemon-reload`.
-   (Alternative: `podman-compose -f deploy/compose.yaml up -d`.)
+   (Alternative: `podman compose -f deploy/compose.yaml --env-file
+   <absolute-path-to>/.env up -d`.)
 6. Start the stack: `systemctl --user start dnd-companion.service`
    (dependencies start with it) or the compose equivalent.
 7. **SilverBullet one-time setup:** open
    `http://<lan-host>:8092/.setup/`, create the admin account, and create
    the campaign space with **prefix `/notes`** — the app proxies `/notes/*`
-   onto that prefix (ADR-002; verified against SilverBullet v3's native
-   space-prefix support). Create a dashboard API token for the app's
+   onto that prefix (ADR-002). Create a Dashboard API token for the app's
    server-side access and put it in `.env` as
-   `DND_SILVERBULLET_AUTH_TOKEN`.
+   `DND_SILVERBULLET_AUTH_TOKEN` (and the equal `SB_AUTH_TOKEN`).
+   Give the space the access level your group wants for the *panel*
+   (the browser reaches SilverBullet through the app's proxy without a
+   SilverBullet login; the app's own writes always use the token).
 8. **Create your account:** `podman run --rm -it --userns=keep-id \
    --env-file .env -v $PWD/data:/var/lib/dnd-companion dnd-companion:latest \
    create-owner <name>` (password on stdin, twice). Invite friends with
@@ -185,12 +274,15 @@ systemctl --user status dnd-companion.service  # health: /healthz
 `deploy/update.sh` does the whole sequence: pulls both 5e.tools clones,
 pulls the SilverBullet/MCP/nginx images (recording digests under
 `rollback/`), rebuilds the app image from the current git checkout,
-restarts the units in dependency order (static → SilverBullet/MCP → app),
-and verifies health, then re-indexes the rules index (M3):
+restarts the units in dependency order (static → SilverBullet/MCP → app;
+quadlet units, or the compose stack with `--force-recreate`), verifies
+**health** (every container's healthcheck, not mere unit liveness, plus
+the app's `/healthz`), and re-indexes the rules index:
 `podman exec dnd-companion dnd-companion reindex` — idempotent, an
 unchanged 5e.tools content fingerprint is a no-op. The same command runs
-standalone; the owner can also trigger it from the admin view at
-`/admin/index` (status: per-ruleset entity counts, last build, fingerprint).
+standalone (`just update`); the owner can also trigger it from the admin
+view at `/admin/index` (status: per-ruleset entity counts, last build,
+fingerprint).
 
 - **5e.tools**: `git pull` inside the clone (update.sh does this). The app
   never modifies the clones; it only reads them (through the read-only
@@ -208,7 +300,7 @@ standalone; the owner can also trigger it from the admin view at
   if a release shipped a new migration (paired with a documented rollback
   in the release notes — none so far).
 - **5e.tools**: `git -C 5etools-2024 checkout <previous-HEAD>` inside the
-  clone, restart nothing (static files).
+  clone, restart nothing (static files), then re-index.
 - **SilverBullet / MCP**: `podman tag` the previous digest from
   `rollback/*.digest`, edit the unit/compose image reference, restart.
 - No component's rollback touches another component's data (spec §7.3).
@@ -217,18 +309,48 @@ standalone; the owner can also trigger it from the admin view at
 
 Back up exactly two things (spec §7.2): the `data/` bind mount (SQLite +
 exported sheets) and the `silverbullet-space/` folder. Everything else —
-clones, images — is re-downloadable.
+clones, images — is re-downloadable. The markdown sheet mirror in the
+space (`characters/*.md`) is a convenience copy, not a substitute for the
+SQLite data.
 
-### Offline-browser acceptance (final product; verified at M5)
+### Offline-browser acceptance (spec §7.1)
 
-Load the app once over the network, then take the browser offline
-(DevTools offline mode or disconnect the client): (1) reload — the app
-shell loads from the service worker; (2) open and edit the locally cached
-character sheet; (3) reconnect and confirm queued edits sync without
-loss; (4) server-dependent panels (AI chat, docs search, notes) show a
-clear offline state. Separately, with a LAN-connected browser and the WAN
-down, AI chat must still work (Ollama is local to the network). The
-service-worker precache ships with M1; the edit queue arrives with M2/M5.
+The acceptance procedure, verbatim from the spec:
+
+> Load the app once over the network, then take the browser offline
+> (DevTools offline mode or disconnect the client), and (1) reload the
+> page: the app shell loads from the service worker, (2) open and edit
+> the locally cached character sheet, (3) reconnect and confirm queued
+> edits sync without loss or conflict corruption, (4) server-dependent
+> panels (AI chat, docs search, notes) show a clear offline state instead
+> of failing silently. Separately, with a browser on the LAN and the WAN
+> down, AI chat must still work because Ollama is local to the network.
+
+How it works (ADR-005, M5):
+
+1. **App shell from the service worker.** The SW caches the dashboard
+   per session (keyed by the SHA-256 of the session cookie value) while
+   online and serves *this session's* shell offline — another user on a
+   shared device never sees a foreign shell, and a browser without a
+   cached session gets a clear offline page instead of a half-loaded
+   dashboard. Cached copies are stored without Set-Cookie headers.
+2. **Offline sheet edits.** The last-loaded sheet snapshot and a
+   field-level edit queue live in IndexedDB; mutations made offline are
+   queued (the offline badge counts them), and on reconnect they sync
+   against the sheet revision — a moved revision is rebased
+   field-by-field, a genuine collision is surfaced, nothing is lost.
+3. **Offline states.** The docs and notes panels show an explicit
+   "unavailable offline" overlay (with recovery on reconnect); the docs
+   quick-search prints "Docs search is unavailable (offline or server
+   down)"; the chat panel shows its offline banner and refuses sends
+   with a clear error.
+4. **WAN down, LAN up.** Every endpoint the app calls (Ollama,
+   SilverBullet, MCP, the static docs servers) is LAN-internal by
+   design; a LAN browser that reaches the app directly (not through the
+   public proxy) keeps full AI chat.
+
+The M5 verification evidence for each step is in
+[`docs/SESSIONS/M5.md`](docs/SESSIONS/M5.md).
 
 ## License
 
