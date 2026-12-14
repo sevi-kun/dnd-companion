@@ -473,7 +473,7 @@ async fn offline_state_when_endpoint_down() {
 
 /// AiSettings around a MockLlm with a given cached availability (rules/notes
 /// are inert ports — these tests never execute tools).
-fn ai_mock(client: Arc<MockLlm>, available: bool) -> AiSettings {
+fn ai_with(client: Arc<dyn LlmClient>, available: bool) -> AiSettings {
     AiSettings::new(
         client,
         Arc::new(dnd_companion_ai::ports::NoRules),
@@ -486,6 +486,10 @@ fn ai_mock(client: Arc<MockLlm>, available: bool) -> AiSettings {
         Duration::from_secs(5),
         Duration::from_secs(20),
     )
+}
+
+fn ai_mock(client: Arc<MockLlm>, available: bool) -> AiSettings {
+    ai_with(client, available)
 }
 
 /// #51: /chat/status re-probes unconditionally (bounded), so a mid-session
@@ -555,6 +559,92 @@ async fn send_rolls_back_user_message_on_hard_llm_failure() {
     assert!(
         msgs.is_empty(),
         "user row must be rolled back on hard LLM failure, got {msgs:?}"
+    );
+}
+
+// --- #55: the SSE turn task is aborted when the client disconnects ---------
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct DropFlag(Arc<AtomicBool>);
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Mock LLM whose chat stream never yields; dropping the stream (which
+/// happens when the spawned turn task is aborted) sets the flag.
+struct HangLlm {
+    stream_dropped: Arc<AtomicBool>,
+}
+
+impl LlmClient for HangLlm {
+    fn capabilities(&self) -> BoxFuture<'static, Result<ModelCapabilities, LlmError>> {
+        Box::pin(async { Ok(ModelCapabilities { tools: true }) })
+    }
+    fn chat_stream(&self, _req: ChatRequest) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
+        let flag = self.stream_dropped.clone();
+        let fut: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<StreamEvent, LlmError>> + Send>,
+        > = Box::pin(async move {
+            let _flag = DropFlag(flag);
+            futures::future::pending::<()>().await;
+            Err(LlmError::Unreachable("unreachable".into()))
+        });
+        Box::pin(futures::stream::once(fut))
+    }
+    fn embed(&self, _input: &[String]) -> BoxFuture<'static, Result<Vec<Vec<f32>>, LlmError>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+}
+
+#[tokio::test]
+async fn sse_turn_task_aborted_on_client_disconnect() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let client = Arc::new(HangLlm {
+        stream_dropped: flag.clone(),
+    });
+    let app = test_app(ai_with(client, true)).await;
+    let s = owner_session(&app).await;
+    let conv = new_conversation(&app, &s, None).await;
+
+    // Send without consuming the body (a hanging SSE stream never ends).
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(format!("/chat/conversations/{conv}/message"))
+        .header("cookie", &s.cookie)
+        .header(CSRF_HEADER, &s.csrf)
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"content":"hang"}"#))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 44444))));
+    let response = app.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Let the spawned turn reach the (hanging) LLM stream first.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        !flag.load(Ordering::SeqCst),
+        "stream must not be dropped while the client is connected"
+    );
+
+    // Client disconnects: the response (and its SSE stream) is dropped.
+    drop(response);
+    // The abort cascades: guard dropped -> task aborted -> LLM stream dropped.
+    let mut seen = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if flag.load(Ordering::SeqCst) {
+            seen = true;
+            break;
+        }
+    }
+    assert!(
+        seen,
+        "the turn's LLM stream must be dropped after client disconnect (#55)"
     );
 }
 
