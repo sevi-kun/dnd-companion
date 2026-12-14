@@ -1,0 +1,20 @@
+{
+	"spell": [
+		{
+			"name": "Testbolt",
+			"source": "TEST",
+			"level": 1,
+			"entries": [
+				"You hurl a bolt of test energy. {@hit 5} to hit, 1d6 damage on a hit."
+			]
+		},
+		{
+			"name": "Testheal",
+			"source": "TEST",
+			"level": 1,
+			"entries": [
+				"You mend a creature. It regains hit points."
+			]
+		}
+	]
+}

@@ -2,12 +2,14 @@
 
 pub mod admin;
 pub mod characters;
+pub mod chat;
 pub mod dashboard;
 pub mod health;
 pub mod login;
 pub mod proxy;
 pub mod rules;
 pub mod static_assets;
+pub mod wizard;
 
 use axum::Router;
 use axum::routing::{any, get, post};
@@ -35,6 +37,10 @@ const SYNC_LIMIT: usize = 64 * 1024;
 /// optional force checkbox) — CWE-400 discipline for the one route that
 /// parses a body outside the character groups.
 const ADMIN_LIMIT: usize = 4 * 1024;
+
+/// Body limit for chat message posts and the wizard assist form (small JSON /
+/// form envelopes; the loop caps content again server-side).
+const CHAT_LIMIT: usize = 16 * 1024;
 
 pub fn router(state: AppState) -> Router {
     // Character mutations with form bodies (tight limit).
@@ -73,6 +79,30 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/index/rebuild", post(admin::rebuild))
         .route_layer(axum::extract::DefaultBodyLimit::max(ADMIN_LIMIT));
 
+    // M4 AI chat: reads + the SSE send + the patch-approval gate (all
+    // authenticated; all POSTs CSRF-checked by the central middleware).
+    let chat_routes = Router::new()
+        .route("/chat", get(chat::panel))
+        .route("/chat/status", get(chat::status))
+        .route("/chat/search", get(chat::search))
+        .route("/chat/conversations", post(chat::create_conversation))
+        .route("/chat/conversations/{id}", get(chat::messages))
+        .route("/chat/conversations/{id}/message", post(chat::send_message))
+        .route(
+            "/chat/conversations/{cid}/proposals/{pid}/approve",
+            post(chat::approve_proposal),
+        )
+        .route(
+            "/chat/conversations/{cid}/proposals/{pid}/reject",
+            post(chat::reject_proposal),
+        )
+        .route_layer(axum::extract::DefaultBodyLimit::max(CHAT_LIMIT));
+
+    // M4 wizard AI assist on the creation form.
+    let wizard_routes = Router::new()
+        .route("/wizard/assist", post(wizard::assist))
+        .route_layer(axum::extract::DefaultBodyLimit::max(wizard::WIZARD_LIMIT));
+
     Router::new()
         // Public routes (see middleware::is_public).
         .route("/healthz", get(health::healthz))
@@ -88,6 +118,8 @@ pub fn router(state: AppState) -> Router {
         .route("/rules/search", get(rules::search))
         .route("/admin/index", get(admin::index_status))
         .merge(admin_rebuild)
+        .merge(chat_routes)
+        .merge(wizard_routes)
         .merge(character_forms)
         .merge(character_pages)
         .merge(sync)

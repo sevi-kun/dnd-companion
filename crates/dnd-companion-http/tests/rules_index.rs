@@ -15,7 +15,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode};
 use dnd_companion_core::Ruleset;
 use dnd_companion_http::auth::{self, LoginRateLimiter};
-use dnd_companion_http::state::{AppState, HttpSettings, IndexSettings};
+use dnd_companion_http::state::{AiSettings, AppState, HttpSettings, IndexSettings};
 use dnd_companion_http::{CSRF_HEADER, router};
 use dnd_companion_index::SourceProvider;
 use sqlx::Row;
@@ -78,7 +78,14 @@ async fn test_app() -> TestApp {
         providers: fixture_providers(),
         embeddings_enabled: false,
     };
-    let state = AppState::new(pool.clone(), settings, LoginRateLimiter::new(), index).unwrap();
+    let state = AppState::new(
+        pool.clone(),
+        settings,
+        LoginRateLimiter::new(),
+        index,
+        AiSettings::offline("test-model"),
+    )
+    .unwrap();
     TestApp {
         app: router(state),
         _dir: dir,

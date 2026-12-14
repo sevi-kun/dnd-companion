@@ -8,10 +8,11 @@
 // neighbors' traffic; SilverBullet ships its own worker scoped to /notes/).
 "use strict";
 
-const CACHE = "dnd-static-v2";
+const CACHE = "dnd-static-v3";
 const PRECACHE = [
     "/static/style.css",
     "/static/app.js",
+    "/static/chat.js",
     "/static/htmx.min.js",
 ];
 

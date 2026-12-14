@@ -1,8 +1,12 @@
 //! Shared application state for the HTTP layer.
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use dnd_companion_ai::ports::{NotesAccess, RulesSearch, ToolError};
+use dnd_companion_ai::{BoxFuture, LlmClient, UnreachableClient};
 use dnd_companion_index::SourceProvider;
 use url::Url;
 
@@ -57,12 +61,145 @@ impl HttpSettings {
     }
 }
 
+/// The AI runtime's probed status (spec §5.5): refreshed at startup and
+/// lazily on `/chat/status` / send when the endpoint was down.
+#[derive(Debug, Clone)]
+pub struct AiStatus {
+    /// Whether the LLM endpoint answered its capability probe.
+    pub available: bool,
+    /// Whether the model advertises tool calling (no-tools degradation
+    /// otherwise).
+    pub tools: bool,
+    pub model: String,
+}
+
+/// The AI wiring injected by the app (ADR-006): the `LlmClient` (the only
+/// seam to the LLM), the tool-executor ports, and the probed status.
+/// `dnd-companion-http` never talks to Ollama directly.
+#[derive(Clone)]
+pub struct AiSettings {
+    pub client: Arc<dyn LlmClient>,
+    pub rules: Arc<dyn RulesSearch>,
+    pub notes: Arc<dyn NotesAccess>,
+    pub status: Arc<Mutex<AiStatus>>,
+    /// Per-LLM-call timeout (whole stream consumption of one call).
+    pub call_timeout: Duration,
+    /// Overall per-turn deadline for the tool loop (all AI calls have
+    /// timeouts; the turn gets a bounded multiple of the per-call one).
+    pub turn_timeout: Duration,
+}
+
+impl AiSettings {
+    pub fn new(
+        client: Arc<dyn LlmClient>,
+        rules: Arc<dyn RulesSearch>,
+        notes: Arc<dyn NotesAccess>,
+        status: AiStatus,
+        call_timeout: Duration,
+        turn_timeout: Duration,
+    ) -> Self {
+        AiSettings {
+            client,
+            rules,
+            notes,
+            status: Arc::new(Mutex::new(status)),
+            call_timeout,
+            turn_timeout,
+        }
+    }
+
+    /// Test/wiring default: an unreachable client and empty executors —
+    /// the chat shows its offline state.
+    pub fn offline(model: &str) -> Self {
+        AiSettings::new(
+            Arc::new(UnreachableClient),
+            Arc::new(dnd_companion_ai::ports::NoRules),
+            Arc::new(NoNotes),
+            AiStatus {
+                available: false,
+                tools: false,
+                model: model.to_string(),
+            },
+            Duration::from_secs(30),
+            Duration::from_secs(300),
+        )
+    }
+
+    /// Locks the status mutex (a poisoned lock means a thread panicked
+    /// while holding it; the status is plain data, so recover it).
+    fn lock_status(&self) -> std::sync::MutexGuard<'_, AiStatus> {
+        match self.status.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    pub fn status(&self) -> AiStatus {
+        self.lock_status().clone()
+    }
+
+    /// Marks the endpoint unavailable (called when a send fails with an
+    /// unreachable/timeout error, so the chat flips to its offline state).
+    pub fn set_available(&self, available: bool) {
+        self.lock_status().available = available;
+    }
+
+    /// Re-probes the endpoint (bounded) and updates the status.
+    pub async fn probe(&self, timeout: Duration) {
+        let res = tokio::time::timeout(timeout, self.client.capabilities()).await;
+        let mut status = self.lock_status();
+        match res {
+            Ok(Ok(caps)) => {
+                status.available = true;
+                status.tools = caps.tools;
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(%e, "LLM capability probe failed");
+                status.available = false;
+            }
+            Err(_) => {
+                tracing::warn!("LLM capability probe timed out");
+                status.available = false;
+            }
+        }
+    }
+}
+
+/// Notes stub for the offline/test wiring (the real one is
+/// `dnd-companion-notes`, injected by the app in production).
+struct NoNotes;
+
+impl NotesAccess for NoNotes {
+    fn search_notes(
+        &self,
+        _query: &str,
+        _limit: u8,
+    ) -> BoxFuture<'_, Result<Vec<dnd_companion_ai::NoteHit>, ToolError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn read_note(
+        &self,
+        _path: &str,
+    ) -> BoxFuture<'_, Result<dnd_companion_ai::NoteExcerpt, ToolError>> {
+        Box::pin(async {
+            Ok(dnd_companion_ai::NoteExcerpt {
+                path: String::new(),
+                content: String::new(),
+            })
+        })
+    }
+    fn write_note(&self, _path: &str, _content: &str) -> BoxFuture<'_, Result<(), ToolError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 struct Inner {
     pool: sqlx::SqlitePool,
     settings: HttpSettings,
     client: reqwest::Client,
     rate_limiter: LoginRateLimiter,
     index: IndexSettings,
+    ai: AiSettings,
     /// True while an owner-triggered background re-index runs.
     index_running: AtomicBool,
 }
@@ -77,6 +214,7 @@ impl AppState {
         settings: HttpSettings,
         rate_limiter: LoginRateLimiter,
         index: IndexSettings,
+        ai: AiSettings,
     ) -> anyhow::Result<Self> {
         // Plain-http internal client only (no TLS features): every upstream
         // (5e.tools static servers, SilverBullet, MCP, Ollama) is LAN-internal
@@ -94,6 +232,7 @@ impl AppState {
             client,
             rate_limiter,
             index,
+            ai,
             index_running: AtomicBool::new(false),
         })))
     }
@@ -116,6 +255,10 @@ impl AppState {
 
     pub fn index(&self) -> &IndexSettings {
         &self.0.index
+    }
+
+    pub fn ai(&self) -> &AiSettings {
+        &self.0.ai
     }
 
     /// Tries to mark a re-index as running; `false` means one is already
