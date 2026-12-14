@@ -33,6 +33,11 @@ static ASSETS: &[Asset] = &[
         body: include_bytes!("../../static/chat.js"),
     },
     Asset {
+        path: "picker.js",
+        mime: "text/javascript; charset=utf-8",
+        body: include_bytes!("../../static/picker.js"),
+    },
+    Asset {
         path: "htmx.min.js",
         mime: "text/javascript; charset=utf-8",
         body: include_bytes!("../../static/htmx.min.js"),

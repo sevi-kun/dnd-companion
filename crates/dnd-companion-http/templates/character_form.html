@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/static/style.css">
     <script src="/static/htmx.min.js" defer></script>
     <script src="/static/app.js" defer></script>
+    <script src="/static/picker.js" defer></script>
 </head>
 <body class="form-page" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
     <main class="form-card">
@@ -61,12 +62,18 @@
 
             <fieldset>
                 <legend>Origin</legend>
-                <label>Species (name|source, optional) <input type="text" name="species" value="{{ species }}" maxlength="161" placeholder="elf|phb"></label>
+                <label>Species (name|source, optional) <input type="text" id="field-species" name="species" value="{{ species }}" maxlength="161" placeholder="elf|phb"></label>
+                <button type="button" class="assist-btn" data-picker data-picker-field="species"
+                        data-picker-target="field-species" data-picker-mode="fill"
+                        title="Pick a species from the rules index (manual entry stays available)">☰ Pick</button>
                 {% if is_new %}<button type="button" class="assist-btn" hx-post="/wizard/assist"
                     hx-vals="js:{step:'species', ruleset: window.dndRuleset(), name: window.dndField('name'), context: window.assistContext()}"
                     hx-target="#assist-species" hx-swap="innerHTML" title="Grounded suggestions with citations (you confirm each)">✨ Ask AI</button>
                 <div id="assist-species" class="assist-box"></div>{% endif %}
-                <label>Background (name|source, optional) <input type="text" name="background" value="{{ background }}" maxlength="161" placeholder="sage|phb"></label>
+                <label>Background (name|source, optional) <input type="text" id="field-background" name="background" value="{{ background }}" maxlength="161" placeholder="sage|phb"></label>
+                <button type="button" class="assist-btn" data-picker data-picker-field="background"
+                        data-picker-target="field-background" data-picker-mode="fill"
+                        title="Pick a background from the rules index (manual entry stays available)">☰ Pick</button>
                 {% if is_new %}<button type="button" class="assist-btn" hx-post="/wizard/assist"
                     hx-vals="js:{step:'background', ruleset: window.dndRuleset(), name: window.dndField('name'), context: window.assistContext()}"
                     hx-target="#assist-background" hx-swap="innerHTML" title="Grounded suggestions with citations (you confirm each)">✨ Ask AI</button>
@@ -75,6 +82,9 @@
 
             <fieldset>
                 <legend>Classes (multiclass sums levels; max total 20)</legend>
+                <button type="button" class="assist-btn" data-picker data-picker-field="class"
+                        data-picker-target="name:class_ref" data-picker-mode="fill"
+                        title="Pick a class from the rules index (fills the first empty class row; manual entry stays available)">☰ Pick a class</button>
                 {% if is_new %}<button type="button" class="assist-btn" hx-post="/wizard/assist"
                     hx-vals="js:{step:'class', ruleset: window.dndRuleset(), name: window.dndField('name'), context: window.assistContext()}"
                     hx-target="#assist-class" hx-swap="innerHTML" title="Grounded suggestions with citations (you confirm each)">✨ Ask AI</button>
@@ -134,12 +144,18 @@
 
             <fieldset>
                 <legend>Spells &amp; features (one name|source per line)</legend>
-                <label>Spells <textarea name="spells" rows="4" maxlength="65536" placeholder="fireball|phb">{{ spells }}</textarea></label>
+                <label>Spells <textarea id="field-spells" name="spells" rows="4" maxlength="65536" placeholder="fireball|phb">{{ spells }}</textarea></label>
+                <button type="button" class="assist-btn" data-picker data-picker-field="spells"
+                        data-picker-target="field-spells" data-picker-mode="append"
+                        title="Pick spells from the rules index (appends one ref per line; manual entry stays available)">☰ Pick spells</button>
                 {% if is_new %}<button type="button" class="assist-btn" hx-post="/wizard/assist"
                     hx-vals="js:{step:'spells', ruleset: window.dndRuleset(), name: window.dndField('name'), context: window.assistContext()}"
                     hx-target="#assist-spells" hx-swap="innerHTML" title="Grounded suggestions with citations (you confirm each)">✨ Ask AI</button>
                 <div id="assist-spells" class="assist-box"></div>{% endif %}
-                <label>Features <textarea name="features" rows="3" maxlength="65536">{{ features }}</textarea></label>
+                <label>Features <textarea id="field-features" name="features" rows="3" maxlength="65536">{{ features }}</textarea></label>
+                <button type="button" class="assist-btn" data-picker data-picker-field="features"
+                        data-picker-target="field-features" data-picker-mode="append"
+                        title="Pick features from the rules index (appends one ref per line; manual entry stays available)">☰ Pick features</button>
             </fieldset>
 
             <fieldset>

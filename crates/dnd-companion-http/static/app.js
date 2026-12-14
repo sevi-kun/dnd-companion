@@ -607,10 +607,19 @@
         }
     });
 
-    // Helpers used by the wizard assist buttons' hx-vals (htmx js: values).
+    // Helpers used by the wizard assist buttons' hx-vals (htmx js: values)
+    // and the M6 index-backed pickers. On the creation form the checked
+    // radio decides; on the edit form the ruleset is a hidden input
+    // (immutable after creation); standalone pages (the encounter view)
+    // use a select — read whichever is present so pickers stay
+    // ruleset-scoped to the character's own ruleset (#60).
     window.dndRuleset = function () {
         const checked = document.querySelector('input[name="ruleset"]:checked');
-        return (checked && checked.value) || "2024";
+        if (checked && checked.value) return checked.value;
+        const select = document.querySelector('select[name="ruleset"]');
+        if (select && select.value) return select.value;
+        const locked = document.querySelector('input[type="hidden"][name="ruleset"]');
+        return (locked && locked.value) || "2024";
     };
     window.dndField = function (name) {
         const el = document.querySelector('[name="' + name + '"]');
@@ -825,8 +834,21 @@
 
     loadState();
     document.addEventListener("DOMContentLoaded", () => {
-        wire();
-        applyPanelState();
+        // The dashboard shell (toggle buttons + panels) exists only on the
+        // dashboard; standalone pages (character form, import, admin,
+        // encounter) share this file for its helpers. Wiring the shell on
+        // a page without it used to throw at the first addEventListener,
+        // silently killing everything below it on those pages — including
+        // the standard-array dropdowns (#58) and the offline queue on the
+        // edit form (found in the M6 self-review; fixed here).
+        const shell = Boolean($("toggle-docs"));
+        if (shell) {
+            wire();
+            applyPanelState();
+        } else {
+            wireStandardArray();
+            wireOffline();
+        }
         registerServiceWorker();
         snapshotCurrentSheet();
     });
