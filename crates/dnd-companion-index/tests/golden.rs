@@ -423,8 +423,11 @@ async fn search_typed_rejects_unknown_or_empty_types() {
         many.len() > 16,
         "the known-type list itself is fine, but a filter of >16 entries must be rejected"
     );
-    // Build a >16 list by repeating a known type (validation happens
-    // after the length check, so this must fail on length first).
+    // Build a >16 list of known types by cycling the whitelist itself
+    // (validation happens after the length check, so this fails on
+    // length first) — the push is intentionally the same item each time,
+    // which is exactly what an oversized misconfiguration looks like.
+    #[allow(clippy::same_item_push)]
     let mut over: Vec<&str> = Vec::new();
     for _ in 0..17 {
         over.push("spell");
