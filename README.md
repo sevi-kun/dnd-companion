@@ -167,6 +167,38 @@ Inside the distrobox:
   proposal is surfaced as a conflict, never silently overwritten. The
   space layout stays simple: `journal/YYYY-MM-DD.md` pages and
   `characters/<slug>.md` mirrors.
+- **Extensions** (M6):
+  - **Encounter prep** (the sheet pane's **Prep** button): pick monsters
+    and items from the rules index (or add any indexed `name|source`
+    manually) into a per-session markdown page proposed as
+    `encounters/YYYY-MM-DD-<title>.md` — a note-write proposal you
+    approve, exactly like journal/mirror. Entity names come
+    canonicalized from the index (unknown refs are rejected); the page
+    lists names and sources only — no dice, ever.
+  - **Index-backed pickers**: on the character form, the "☰ Pick"
+    buttons search the rules index (ruleset-scoped to the character's
+    ruleset) and fill `name|source` refs into species, background,
+    class, spells, and features. The picker is an accelerator — free
+    text stays fully available, and an empty or unreachable index just
+    means "type the ref manually".
+  - **Chat commands** (type `/help` in the chat): `/journal` (the same
+    command the button runs), `/save [title]` (propose the last
+    assistant reply as `snippets/YYYY-MM-DD-<title>.md` — a gated
+    note-write), and `/help`. Commands are deterministic app actions;
+    the model cannot register or run them.
+  - **Docked chat** (the chat header's **⬓ Dock** button): render the
+    chat as a third side panel with the same side/resize machinery as
+    docs/notes; the floating window stays the default and the choice is
+    remembered per browser.
+  - **Homebrew drop folder**: ingest a folder of 5etools-format homebrew
+    JSON by adding one config entry — `DND_RULES_SOURCES_EXTRA` in
+    `deploy/.env` (see `deploy/.env.example` and the commented mount in
+    `deploy/compose.yaml`) — then re-index. No code changes; remove the
+    entry and re-index to purge the homebrew entities.
+  - **Automatic re-index detection**: re-index is fingerprint-keyed and
+    idempotent — `deploy/update.sh` invokes it after every update; an
+    unchanged index is a no-op, changed content (or a changed
+    extraction version) rebuilds.
 
 ## Deployment and privacy
 
