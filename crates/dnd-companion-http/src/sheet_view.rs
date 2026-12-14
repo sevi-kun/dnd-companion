@@ -250,7 +250,7 @@ pub fn build_view(id: i64, revision: i64, sheet: &Sheet) -> Result<SheetView, an
             .encumbrance
             .map(|e| {
                 format!(
-                    "encumbered above {} lb, heavily above {} lb",
+                    "encumbrance variant: encumbered above {} lb, heavily above {} lb",
                     e.lightly, e.heavily
                 )
             })

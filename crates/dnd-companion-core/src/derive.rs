@@ -9,9 +9,9 @@
 //!   `ceil(level/2)`; 2014 additionally grants no casting below class level 2
 //!   (the `floor(level/2)` rounding belongs to the *multiclass* combination
 //!   rule, not the class tables — see [`multiclass_half_level`]);
-//! - carrying: both editions use capacity `15 × STR`, but 2014 has
-//!   encumbrance thresholds (`5 × STR`, `10 × STR`) while 2024 drops
-//!   encumbrance and adds lifting/dragging at `30 × STR`.
+//! - carrying: both editions use capacity `15 × STR`; 2014 optionally
+//!   tracks encumbrance (the PHB *variant* rule: `5 × STR`, `10 × STR`),
+//!   while 2024 drops encumbrance and adds lifting/dragging at `30 × STR`.
 //!
 //! Everything else the engine computes (proficiency bonus, ability
 //! modifiers, spell save DC formula, full-caster and warlock slot tables,
@@ -182,7 +182,8 @@ pub fn class_slots(ruleset: Ruleset, class_ref: &RuleRef, level: u8) -> [u32; 9]
     }
 }
 
-/// 2014 encumbrance thresholds (variant-free PHB rule): lightly encumbered
+/// 2014 encumbrance thresholds under the PHB's optional encumbrance
+/// *variant* rule (the core 2014 rule is capacity only): lightly encumbered
 /// above `5 × STR`, heavily above `10 × STR`. 2024 drops encumbrance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Encumbrance {
@@ -213,7 +214,7 @@ pub struct Derived {
     pub carrying_capacity: u32,
     /// Total carried load, when every inventory line has a weight.
     pub total_load: Option<u32>,
-    /// 2014 only: encumbrance thresholds.
+    /// 2014 only: encumbrance thresholds (optional variant rule).
     pub encumbrance: Option<Encumbrance>,
     /// 2024 only: lift/drag capacity (`30 × STR`).
     pub lift_drag: Option<u32>,
