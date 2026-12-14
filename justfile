@@ -196,8 +196,8 @@ dev-init owner="owner":
         exit 1
     fi
     pw="$(head -c 12 /dev/urandom | base64 | tr -d '=+/' | cut -c1-14)"
-    printf '%s\n' "$pw" | {{ podman }} exec -i dnd-companion dnd-companion create-owner "$1"
-    echo "[dev-init] owner '$1' created — password: $pw"
+    printf '%s\n%s\n' "$pw" "$pw" | {{ podman }} exec -i dnd-companion dnd-companion create-owner "{{ owner }}"
+    echo "[dev-init] owner '{{ owner }}' created — password: $pw"
     echo "[dev-init] (this is a throwaway local stack; change it or recreate the data dir for anything else.)"
     {{ podman }} exec dnd-companion dnd-companion reindex
     echo "[dev-init] done. Open http://127.0.0.1:{{ app_port }}/ and log in."
