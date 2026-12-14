@@ -386,3 +386,25 @@ async fn rebuild_force_flag_skips_the_noop_detection() {
         "forced rebuild must write a run row per ruleset"
     );
 }
+
+#[tokio::test]
+async fn rules_search_worst_case_single_letter_query_is_cheap() {
+    let app = test_app().await;
+    index_fixture(&app).await;
+    create_user(&app, "player", "friend").await;
+    let cookie = login(&app, "player", STRONG_PASSWORD).await;
+
+    // A padded query of single letters sanitizes to zero terms (every
+    // token under 2 characters is dropped), so the route answers from an
+    // empty match set without ever reaching FTS5 — the cost is
+    // eliminated by construction, not merely bounded.
+    let (status, _, body) = send_empty(
+        &app,
+        "GET",
+        "/rules/search?q=a+a+a+a+a+a+a+a+a+a+a&ruleset=2014",
+        &[("cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "[]");
+}
