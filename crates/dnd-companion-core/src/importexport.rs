@@ -321,8 +321,19 @@ fn fmt_mod(m: i32) -> String {
     }
 }
 
+/// HTML-escapes `&`, `<`, `>` so archived markdown cannot carry raw HTML into
+/// SilverBullet (the .md export is for archiving in the shared space — the
+/// sheet content may come from an untrusted import; review finding #33).
+fn md_escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Table-cell rendering: HTML-escape, escape pipes for markdown tables,
+/// flatten newlines.
 fn md_escape(s: &str) -> String {
-    s.replace('|', "\\|").replace('\n', " ")
+    md_escape_html(s).replace('|', "\\|").replace('\n', " ")
 }
 
 /// Human-readable markdown rendering of a sheet (spec §4.4: for archiving
@@ -484,7 +495,8 @@ pub fn render_markdown(sheet: &Sheet, derived: &Derived) -> String {
         c.cp, c.sp, c.ep, c.gp, c.pp
     ));
     if !sheet.notes.is_empty() {
-        md.push_str(&format!("\n## Notes\n\n{}\n", sheet.notes));
+        // HTML-escaped, newlines preserved (markdown paragraphs).
+        md.push_str(&format!("\n## Notes\n\n{}\n", md_escape_html(&sheet.notes)));
     }
     md
 }
@@ -717,6 +729,22 @@ mod tests {
         let name_entry = entries.iter().find(|e| e.path == "name").unwrap();
         assert_eq!(name_entry.old.as_deref(), Some("\"Aria the Bold\""));
         assert_eq!(name_entry.new.as_deref(), Some("\"Aria the Brave\""));
+    }
+
+    #[test]
+    fn markdown_escapes_html_in_name_and_notes() {
+        let mut s = sample_sheet();
+        s.name = "<script>alert(1)</script> | pipe".into();
+        s.notes = "<script>alert(\"xss\")</script> & <b>bold</b>\nline2".into();
+        let md = render_markdown(&s, &derive(&s));
+        assert!(md.contains("&lt;script&gt;"), "name escaped: {md}");
+        assert!(!md.contains("<script>"), "no raw script tag in {md}");
+        assert!(
+            md.contains("&amp; &lt;b&gt;bold&lt;/b&gt;"),
+            "notes escaped: {md}"
+        );
+        assert!(md.contains("\\| pipe"), "pipe still escaped");
+        assert!(md.contains("line2"), "note newlines preserved");
     }
 
     #[test]
