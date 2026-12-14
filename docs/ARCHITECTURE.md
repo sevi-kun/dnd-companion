@@ -255,7 +255,7 @@ CREATE TABLE index_runs (
     entity_count INTEGER NOT NULL,
     started_at   TEXT NOT NULL,
     finished_at  TEXT,
-    status       TEXT NOT NULL              -- running | ok | failed
+    status       TEXT NOT NULL              -- ok | failed ('running' is in-memory only, never persisted)
 );
 
 CREATE INDEX idx_index_runs_ruleset ON index_runs(ruleset, id);

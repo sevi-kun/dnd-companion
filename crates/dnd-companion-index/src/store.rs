@@ -260,6 +260,12 @@ pub async fn reindex(
     }
 
     let started = now_rfc3339()?;
+    // The whole write phase runs inside this block so a failure can be
+    // handled in one place: the transaction is rolled back (the previous
+    // index stays intact) and the attempt is recorded as `failed` run
+    // rows OUTSIDE the transaction, so the admin view can show it
+    // (review finding #44).
+    let write: Result<(), StoreError> = async {
     for (ruleset, fp) in &changed {
         // 3. Extract entities from every provider file of this ruleset;
         //    duplicate keys resolve to the richest plain text (canonical
@@ -373,12 +379,58 @@ pub async fn reindex(
     sqlx::query("INSERT INTO rules_entities_fts(rules_entities_fts) VALUES ('rebuild')")
         .execute(&mut *tx)
         .await?;
+    Ok(())
+    }
+    .await;
+
+    if let Err(err) = write {
+        // The rebuild transaction rolls back (Drop, plus the explicit
+        // rollback for clarity); the previous index remains readable.
+        if let Err(rollback_err) = tx.rollback().await {
+            tracing::warn!(%rollback_err, "re-index transaction rollback failed");
+        }
+        record_failed_runs(pool, &started, &changed, &err).await;
+        return Err(err);
+    }
 
     tx.commit().await?;
     Ok(ReindexReport {
         rulesets: reports,
         purged,
     })
+}
+
+/// Records `failed` run rows for the rulesets a rebuild attempt touched,
+/// after the rebuild transaction rolled back (review finding #44: the
+/// admin status view must be able to show failures — the rebuild itself
+/// stays all-or-nothing; these rows only record the attempt, with the
+/// error in the log). Best-effort: bookkeeping errors are logged, never
+/// masking the original error.
+async fn record_failed_runs(
+    pool: &sqlx::SqlitePool,
+    started_at: &str,
+    attempted: &[(Ruleset, String)],
+    err: &StoreError,
+) {
+    let Ok(finished_at) = now_rfc3339() else {
+        return;
+    };
+    tracing::error!(%err, "re-index failed; previous index left intact");
+    for (ruleset, fp) in attempted {
+        let recorded = sqlx::query(
+            "INSERT INTO index_runs (ruleset, fingerprint, entity_count, started_at, finished_at, status)
+             VALUES (?, ?, 0, ?, ?, 'failed')",
+        )
+        .bind(ruleset.as_str())
+        .bind(fp)
+        .bind(started_at)
+        .bind(&finished_at)
+        .execute(pool)
+        .await;
+        if let Err(record_err) = recorded {
+            tracing::warn!(%record_err, ruleset = %ruleset, "could not record failed run row");
+        }
+    }
 }
 
 /// Sanitizes a user search query into a safe FTS5 MATCH expression
@@ -574,6 +626,23 @@ pub async fn status(pool: &sqlx::SqlitePool) -> Result<Vec<RulesetStatus>, Store
             entity_count: by_type.iter().map(|(_, n)| n).sum(),
             by_type,
             last_run: last_runs.remove(&ruleset_str),
+        });
+    }
+    // A ruleset whose latest build produced zero entities (or whose rows were
+    // purged) has no rules_entities rows, so the counts query above cannot see
+    // it. Its run rows are the only remaining record; surface it with an empty
+    // breakdown instead of dropping it from the admin view.
+    for (ruleset_str, run) in last_runs {
+        let Some(ruleset) = Ruleset::parse(&ruleset_str) else {
+            return Err(StoreError::Db(sqlx::Error::Configuration(
+                format!("corrupt ruleset in index_runs: {ruleset_str}").into(),
+            )));
+        };
+        out.push(RulesetStatus {
+            ruleset,
+            entity_count: 0,
+            by_type: Vec::new(),
+            last_run: Some(run),
         });
     }
     out.sort_by_key(|s| s.ruleset.as_str());

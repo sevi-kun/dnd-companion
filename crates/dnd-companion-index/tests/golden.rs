@@ -620,3 +620,91 @@ async fn removing_a_provider_purges_its_ruleset_rows() {
             .is_empty()
     );
 }
+
+// --- Fix pass #44: failed rebuilds roll back and stay visible -----------
+
+#[tokio::test]
+async fn failed_rebuild_rolls_back_and_records_failed_runs() {
+    let (pool, _dir) = test_pool().await;
+    let providers = fixture_providers();
+    let first = reindex(&pool, &providers, false).await.unwrap();
+    let indexed: i64 = first.rulesets.iter().map(|r| r.entity_count).sum();
+    assert!(indexed > 0);
+
+    // Break the store mid-flight: with the FTS shadow table gone, the
+    // write phase of a forced rebuild fails for every ruleset.
+    sqlx::query("DROP TABLE rules_entities_fts")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = reindex(&pool, &providers, true).await;
+    assert!(err.is_err(), "the rebuild must fail, not silently pass");
+
+    // The write transaction rolled back: the previous index is intact.
+    let surviving: i64 = sqlx::query("SELECT COUNT(*) AS n FROM rules_entities")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get("n");
+    assert_eq!(surviving, indexed);
+
+    // Each attempted ruleset has a persisted `failed` run row (written
+    // outside the rolled-back transaction) so the admin view can show it.
+    let failed: i64 = sqlx::query("SELECT COUNT(*) AS n FROM index_runs WHERE status = 'failed'")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get("n");
+    assert_eq!(failed, providers.len() as i64);
+    let unfinished: i64 = sqlx::query(
+        "SELECT COUNT(*) AS n FROM index_runs WHERE status = 'failed' AND finished_at IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .get("n");
+    assert_eq!(unfinished, 0, "failed runs carry a finished_at timestamp");
+
+    // The run history keeps both the failed rebuild and the last success,
+    // so the admin view can show what happened.
+    let ok: i64 = sqlx::query("SELECT COUNT(*) AS n FROM index_runs WHERE status = 'ok'")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get("n");
+    assert_eq!(ok, providers.len() as i64, "the first build's runs remain");
+}
+
+#[tokio::test]
+async fn status_lists_rulesets_with_runs_but_no_entities() {
+    let (pool, _dir) = test_pool().await;
+    let providers = fixture_providers();
+    reindex(&pool, &providers, false).await.unwrap();
+
+    // A ruleset whose rows were purged (or whose build produced zero
+    // entities) has no rules_entities rows; its run history is the only
+    // record. status() must still surface it with an empty breakdown.
+    sqlx::query("DELETE FROM rules_entities WHERE ruleset = '2024'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let statuses = store::status(&pool).await.unwrap();
+    let s2024 = statuses
+        .iter()
+        .find(|s| s.ruleset == Ruleset::V2024)
+        .expect("2024 must stay visible after its rows are gone");
+    assert_eq!(s2024.entity_count, 0);
+    assert!(s2024.by_type.is_empty());
+    assert!(
+        s2024.last_run.as_ref().is_some_and(|r| r.status == "ok"),
+        "the last successful run is still reported"
+    );
+
+    let s2014 = statuses
+        .iter()
+        .find(|s| s.ruleset == Ruleset::V2014)
+        .expect("2014 stays visible with its entities");
+    assert!(s2014.entity_count > 0);
+    assert!(!s2014.by_type.is_empty());
+}
