@@ -513,6 +513,7 @@ pub async fn send_message(
     let pool2 = pool.clone();
     let conv_id = id;
     let user_id = user.user_id;
+    let user_msg_id = user_msg.id;
     tokio::spawn(async move {
         let exec = ToolExecutors {
             rules: &*rules,
@@ -569,6 +570,14 @@ pub async fn send_message(
                 );
                 if offline {
                     ai.set_available(false);
+                    // Hard LLM failure before any assistant message exists:
+                    // roll back the just-persisted user row so the history
+                    // holds no orphan question without an answer (#51).
+                    match chat::delete_message(&pool2, conv_id, user_msg_id, user_id).await {
+                        Ok(0) => tracing::warn!("user-message rollback matched 0 rows"),
+                        Ok(_) => {}
+                        Err(err) => tracing::error!(%err, "user-message rollback failed"),
+                    }
                 }
                 let _ = tx.send(Ok(sse_event(
                     "error",
@@ -632,7 +641,6 @@ pub async fn send_message(
                 "citations": outcome.citations,
             }),
         )));
-        let _ = user_id;
     });
 
     sse_response(rx)
@@ -655,14 +663,14 @@ fn sse_response(rx: mpsc::UnboundedReceiver<Result<Event, Infallible>>) -> Respo
         .into_response()
 }
 
-/// `GET /chat/status` — the AI runtime status (re-probes when down).
+/// `GET /chat/status` — the AI runtime status. Always re-probes the endpoint
+/// (bounded, 5 s) so a mid-session outage flips the answer to unavailable
+/// instead of serving a stale "available" (review #51).
 pub async fn status(
     State(state): State<AppState>,
     Extension(CurrentUser(_)): Extension<CurrentUser>,
 ) -> Response {
-    if !state.ai().status().available {
-        state.ai().probe(Duration::from_secs(5)).await;
-    }
+    state.ai().probe(Duration::from_secs(5)).await;
     let s = state.ai().status();
     Json(json!({
         "available": s.available,

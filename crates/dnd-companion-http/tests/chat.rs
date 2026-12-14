@@ -38,13 +38,21 @@ const FIXTURE_2024: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/
 
 struct MockLlm {
     scripts: Mutex<Vec<Result<Vec<StreamEvent>, LlmError>>>,
+    caps: Mutex<Vec<Result<ModelCapabilities, LlmError>>>,
     requests: Mutex<Vec<ChatRequest>>,
 }
 
 impl MockLlm {
     fn new(scripts: Vec<Result<Vec<StreamEvent>, LlmError>>) -> Arc<Self> {
+        Self::new_with_caps(scripts, Vec::new())
+    }
+    fn new_with_caps(
+        scripts: Vec<Result<Vec<StreamEvent>, LlmError>>,
+        caps: Vec<Result<ModelCapabilities, LlmError>>,
+    ) -> Arc<Self> {
         Arc::new(MockLlm {
             scripts: Mutex::new(scripts),
+            caps: Mutex::new(caps),
             requests: Mutex::new(Vec::new()),
         })
     }
@@ -52,7 +60,10 @@ impl MockLlm {
 
 impl LlmClient for MockLlm {
     fn capabilities(&self) -> BoxFuture<'static, Result<ModelCapabilities, LlmError>> {
-        Box::pin(async { Ok(ModelCapabilities { tools: true }) })
+        let scripted = self.caps.lock().unwrap().pop();
+        Box::pin(async move {
+            scripted.unwrap_or_else(|| Ok(ModelCapabilities { tools: true }))
+        })
     }
     fn chat_stream(&self, req: ChatRequest) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
         self.requests.lock().unwrap().push(req);
@@ -460,6 +471,91 @@ async fn offline_state_when_endpoint_down() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("event: error"), "{body}");
     assert!(body.contains("\"code\":\"offline\""), "{body}");
+}
+
+/// AiSettings around a MockLlm with a given cached availability (rules/notes
+/// are inert ports — these tests never execute tools).
+fn ai_mock(client: Arc<MockLlm>, available: bool) -> AiSettings {
+    AiSettings::new(
+        client,
+        Arc::new(dnd_companion_ai::ports::NoRules),
+        Arc::new(StubNotes),
+        AiStatus {
+            available,
+            tools: true,
+            model: "mock-model".into(),
+        },
+        Duration::from_secs(5),
+        Duration::from_secs(20),
+    )
+}
+
+/// #51: /chat/status re-probes unconditionally (bounded), so a mid-session
+/// endpoint loss flips a cached "available" to unavailable.
+#[tokio::test]
+async fn status_reprobes_unconditionally_and_flips_offline_on_endpoint_loss() {
+    // Cached status: available. Endpoint now dead (probe fails).
+    let client = MockLlm::new_with_caps(
+        vec![],
+        vec![Err(LlmError::Unreachable("connection refused".into()))],
+    );
+    let app = test_app(ai_mock(client, true)).await;
+    let s = owner_session(&app).await;
+    let (status, _, body) = send(
+        &app,
+        "GET",
+        "/chat/status",
+        &[("cookie", &s.cookie)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("\"available\":false"),
+        "status must re-probe despite cached available=true: {body}"
+    );
+}
+
+/// #51: the reverse direction — cached offline, endpoint back: status
+/// recovers via the same unconditional re-probe.
+#[tokio::test]
+async fn status_reprobe_recovers_when_endpoint_returns() {
+    let client = MockLlm::new_with_caps(vec![], vec![Ok(ModelCapabilities { tools: true })]);
+    let app = test_app(ai_mock(client, false)).await;
+    let s = owner_session(&app).await;
+    let (status, _, body) = send(
+        &app,
+        "GET",
+        "/chat/status",
+        &[("cookie", &s.cookie)],
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("\"available\":true"), "{body}");
+}
+
+/// #51: on a hard LLM failure (Unreachable/Timeout) before any assistant
+/// message exists, the just-persisted user row is rolled back — no orphan
+/// question without an answer.
+#[tokio::test]
+async fn send_rolls_back_user_message_on_hard_llm_failure() {
+    let client = MockLlm::new(vec![Err(LlmError::Unreachable("connection refused".into()))]);
+    let app = test_app(ai_mock(client, true)).await;
+    let s = owner_session(&app).await;
+    let conv = new_conversation(&app, &s, None).await;
+    let (status, body) = send_message(&app, &s, conv, "hello?").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("\"code\":\"offline\""), "{body}");
+    // The spawned task sends the error event after the rollback, and the
+    // stream ends when it returns — so by now the delete has run.
+    let msgs = dnd_companion_http::chat::list_messages(&app.pool, conv)
+        .await
+        .unwrap();
+    assert!(
+        msgs.is_empty(),
+        "user row must be rolled back on hard LLM failure, got {msgs:?}"
+    );
 }
 
 #[tokio::test]
