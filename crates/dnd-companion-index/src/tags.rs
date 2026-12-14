@@ -91,9 +91,52 @@ fn split_tag(inner: &str) -> (String, &str) {
     (name, content)
 }
 
+/// `Renderer.splitTagByPipe` (`Renderer._splitByPipeBase("@")` in the
+/// site's `js/render.js`): splits tag content on `|` **only at `{@`
+/// nesting depth 0** — pipes inside nested tags belong to the nested
+/// tag. An escaped `\|` stays literal; the final segment is pushed only
+/// when non-empty, exactly like the site.
+fn split_tag_by_pipe(content: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let bytes = content.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            // `{` followed by `@` opens a nested tag (site: `char2 ===
+            // leadingCharacter`); the `@` needs no separate step.
+            b'{' if bytes.get(i + 1) == Some(&b'@') => {
+                depth += 1;
+                i += 2;
+                continue;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+            }
+            // Escaped `\|` is a literal pipe (site: `char0 === "\\"`).
+            b'|' if depth == 0 && i > 0 && bytes[i - 1] == b'\\' => {}
+            b'|' if depth == 0 => {
+                out.push(&content[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let last = &content[start..];
+    if !last.is_empty() {
+        out.push(last);
+    }
+    out
+}
+
 /// The display text for one tag, mirroring the site's plain-text rules.
 fn display_text(tag: &str, content: &str, depth: usize) -> String {
-    let segments: Vec<&str> = content.split('|').map(str::trim).collect();
+    let segments: Vec<&str> = split_tag_by_pipe(content)
+        .iter()
+        .map(|s| s.trim())
+        .collect();
     let first = segments.first().copied().unwrap_or("");
     let raw = match tag {
         // `DC 15` (display text, else the number).
@@ -236,6 +279,34 @@ mod tests {
     fn no_tags_is_untouched() {
         assert_eq!(strip_tags("plain text, no tags"), "plain text, no tags");
         assert_eq!(strip_tags(""), "");
+    }
+
+    #[test]
+    fn nested_pipe_bearing_tags_strip_cleanly() {
+        // The real 2014-data shape from the review finding: pipes that
+        // belong to the *nested* {@book …} tags must not split the outer
+        // {@note}'s display segment (the pre-fix naive split garbled
+        // this into "…on {@book Customizing a Background" and leaked
+        // raw markup; site: Renderer.splitTagByPipe is depth-aware).
+        let nested = "{@note See the section on {@book Customizing a Background|PHB|4|Customizing a Background} in the {@book Player's Handbook|PHB} for more information.}";
+        assert_eq!(
+            strip_tags(nested),
+            "See the section on Customizing a Background in the Player's Handbook for more information."
+        );
+        assert!(!strip_tags(nested).contains("{@"));
+
+        // Depth-aware split details, mirroring _splitByPipeBase("@"):
+        let (name, content) = split_tag("note a|b|c");
+        assert_eq!((name.as_str(), content), ("note", "a|b|c"));
+        assert_eq!(split_tag_by_pipe("a|b|c"), ["a", "b", "c"]);
+        // pipes inside nested tags stay in the segment:
+        assert_eq!(split_tag_by_pipe("a {@b x|y} c|d"), ["a {@b x|y} c", "d"]);
+        // escaped pipe stays literal:
+        assert_eq!(split_tag_by_pipe(r"a\|b"), [r"a\|b"]);
+        // the final empty segment is dropped (site: `if (curStr) out.push`):
+        assert_eq!(split_tag_by_pipe("a|"), ["a"]);
+        // a leading empty segment is kept:
+        assert_eq!(split_tag_by_pipe("|a"), ["", "a"]);
     }
 
     #[test]

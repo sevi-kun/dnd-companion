@@ -242,8 +242,8 @@ async fn reindex_is_idempotent_and_records_fingerprints() {
         .find(|r| r.ruleset == Ruleset::V2014)
         .unwrap();
     // spells(2) + monster(1) + class(1) + subclass(1) + classFeature(2)
-    // + subclassFeature(1) + race(1) + subrace(1) = 10
-    assert_eq!(r2014.entity_count, 10);
+    // + subclassFeature(1) + race(1) + subrace(1) + background(1) = 11
+    assert_eq!(r2014.entity_count, 11);
     assert_eq!(r2014.skipped_entities, 2);
 
     // Second run: unchanged fingerprints → no-op.
@@ -297,7 +297,7 @@ async fn changing_a_source_file_changes_the_fingerprint_and_rebuilds() {
 
     let first = reindex(&pool, &providers).await.unwrap();
     assert!(!first.rulesets[0].unchanged);
-    assert_eq!(first.rulesets[0].entity_count, 10);
+    assert_eq!(first.rulesets[0].entity_count, 11);
 
     // Add a new spell to the fixture copy → new fingerprint, rebuild.
     let spells_path = root.join("data/spells/spells-test.json");
@@ -316,7 +316,7 @@ async fn changing_a_source_file_changes_the_fingerprint_and_rebuilds() {
 
     let second = reindex(&pool, &providers).await.unwrap();
     assert!(!second.rulesets[0].unchanged);
-    assert_eq!(second.rulesets[0].entity_count, 11);
+    assert_eq!(second.rulesets[0].entity_count, 12);
     assert_ne!(
         first.rulesets[0].fingerprint,
         second.rulesets[0].fingerprint
@@ -473,4 +473,22 @@ fn class_feature_without_level_is_rejected() {
         out[0].hash_path,
         "classes.html#good%20feature_stormcaller_test_2_test"
     );
+}
+
+// --- Fix pass #38: nested pipe-bearing tags never leak raw markup -------
+
+#[test]
+fn nested_pipe_bearing_tags_survive_extraction_unmangled() {
+    // Real-data shape (2014 Custom Background|PHB): the outer {@note}
+    // contains {@book …|…} tags whose pipes must not split the note's
+    // display segment. Pre-fix, the naive pipe split stored a garbled
+    // "…on {@book Customizing a Background" and leaked raw markup.
+    let doc = read_fixture("rules-2014/data/backgrounds.json");
+    let mut out = Vec::new();
+    entity::extract_entities(&doc, Ruleset::V2014, &mut out);
+    let bg = out.iter().find(|e| e.name == "Fixture Background").unwrap();
+    assert!(bg.plain_text.contains(
+        "See the section on Customizing a Background in the Player's Handbook for more information."
+    ), "got: {}", bg.plain_text);
+    assert!(!bg.plain_text.contains("{@"));
 }
