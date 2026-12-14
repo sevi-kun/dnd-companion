@@ -794,6 +794,43 @@ mod tests {
         assert!(apply_patch(&mut sheet, &bad).is_err());
     }
 
+    /// #56: apply_patch is atomic — a rejected patch leaves the sheet
+    /// byte-identical (no half-mutated state).
+    #[test]
+    fn failed_apply_patch_leaves_sheet_byte_identical() {
+        let mut sheet = Sheet::empty(Ruleset::V2024, "T");
+        // Give the sheet some non-default state to compare against.
+        apply_patch(
+            &mut sheet,
+            &FieldPatch {
+                path: "hit_points.max".into(),
+                op: PatchOp::Set,
+                value: Some(Value::from(20)),
+            },
+        )
+        .unwrap();
+        let before = serde_json::to_string(&sheet).unwrap();
+        // A patch that fails validation mid-way (out-of-range score).
+        let bad = FieldPatch {
+            path: "abilities.str.score".into(),
+            op: PatchOp::Set,
+            value: Some(Value::from(99)),
+        };
+        assert!(apply_patch(&mut sheet, &bad).is_err());
+        // A patch with an unknown path.
+        let bad2 = FieldPatch {
+            path: "overrides".into(),
+            op: PatchOp::Set,
+            value: Some(Value::from(1)),
+        };
+        assert!(apply_patch(&mut sheet, &bad2).is_err());
+        let after = serde_json::to_string(&sheet).unwrap();
+        assert_eq!(
+            before, after,
+            "failed apply_patch must not mutate the sheet"
+        );
+    }
+
     #[test]
     fn apply_patch_edits_manual_fields() {
         let mut sheet = Sheet::empty(Ruleset::V2014, "T");
