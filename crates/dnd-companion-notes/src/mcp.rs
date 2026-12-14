@@ -32,6 +32,15 @@ use crate::error::NotesError;
 /// The MCP protocol version this client speaks.
 const PROTOCOL_VERSION: &str = "2025-03-26";
 
+/// Maximum bytes read of one MCP response body — success AND error paths
+/// (CWE-400, finding #71). Search results and full note contents travel
+/// this path, so the cap deliberately exceeds the REST client's read cap
+/// (256 KiB): a legitimate read-note payload must always fit, or the cap
+/// would break valid reads. 1 MiB bounds memory against a misbehaving or
+/// compromised MCP server while keeping 4× headroom over the largest
+/// legitimate payload.
+pub const MAX_MCP_BODY_BYTES: usize = 1024 * 1024;
+
 /// One `tools/call` outcome.
 #[derive(Debug, Clone)]
 pub struct McpToolResult {
@@ -148,11 +157,14 @@ impl SilverBulletMcp {
             return Err(NotesError::Auth { status });
         }
         if !resp.status().is_success() {
-            let message = resp.text().await.unwrap_or_default();
-            return Err(NotesError::Upstream {
-                status,
-                message: message.chars().take(300).collect(),
-            });
+            // Capped error-body read (finding #71): the upstream status is
+            // the signal here, so an oversized or unreadable error body
+            // must not mask it.
+            let message = match read_capped(resp).await {
+                Ok(text) => text.chars().take(300).collect(),
+                Err(_) => "upstream error (body unreadable or too large)".to_string(),
+            };
+            return Err(NotesError::Upstream { status, message });
         }
         let headers = resp.headers().clone();
         let payload = parse_payload(resp).await?;
@@ -302,16 +314,46 @@ impl SilverBulletMcp {
     }
 }
 
+/// Reads a response body capped at [`MAX_MCP_BODY_BYTES`] (CWE-400,
+/// finding #71): the content-length is checked first when the server
+/// declares it, then the stream is consumed chunk-wise and abandoned the
+/// moment the cap is crossed — a misbehaving server cannot make the app
+/// buffer an unbounded response.
+async fn read_capped(mut resp: reqwest::Response) -> Result<String, NotesError> {
+    if let Some(len) = resp.content_length()
+        && len as usize > MAX_MCP_BODY_BYTES
+    {
+        return Err(NotesError::TooLarge {
+            size: len as usize,
+            max: MAX_MCP_BODY_BYTES,
+        });
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| NotesError::Upstream {
+        status: 200,
+        message: e.to_string(),
+    })? {
+        buf.extend_from_slice(&chunk);
+        if buf.len() > MAX_MCP_BODY_BYTES {
+            return Err(NotesError::TooLarge {
+                size: buf.len(),
+                max: MAX_MCP_BODY_BYTES,
+            });
+        }
+    }
+    String::from_utf8(buf).map_err(|_| NotesError::Upstream {
+        status: 200,
+        message: "non-UTF8 response body".into(),
+    })
+}
+
 /// Reads a JSON-RPC response body. Streamable-HTTP servers answer either
 /// with plain JSON or with an SSE stream whose `data:` lines carry the
 /// JSON-RPC messages; detection is by body shape (some proxies normalize
 /// the Content-Type away, so it is not authoritative): a direct JSON
 /// parse is tried first, then the `data:` lines are scanned.
 async fn parse_payload(resp: reqwest::Response) -> Result<Value, NotesError> {
-    let body = resp.text().await.map_err(|e| NotesError::Upstream {
-        status: 200,
-        message: e.to_string(),
-    })?;
+    let body = read_capped(resp).await?;
     let direct = serde_json::from_str::<Value>(&body).ok().filter(|value| {
         value.get("id").is_some() || value.get("result").is_some() || value.get("error").is_some()
     });

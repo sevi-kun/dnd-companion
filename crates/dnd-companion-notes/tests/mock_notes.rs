@@ -657,3 +657,92 @@ async fn mcp_404_without_cached_session_does_not_reinitialize() {
         .count();
     assert_eq!(calls, 1, "exactly one tools/call — no retry loop");
 }
+
+// Finding #71: the MCP response body is capped (success path). An
+// oversized body must surface as NotesError::TooLarge, not an unbounded
+// buffer.
+#[tokio::test]
+async fn mcp_oversized_success_body_is_rejected() {
+    use dnd_companion_notes::mcp::MAX_MCP_BODY_BYTES;
+
+    let server = MockServer::start().await;
+    mount_handshake(&server, "sess-big").await;
+    let huge = "x".repeat(MAX_MCP_BODY_BYTES + 1);
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(huge),
+        )
+        .mount(&server)
+        .await;
+
+    let client = mcp_client(&server);
+    let err = client
+        .call_tool("search-notes", json!({"query": "x"}))
+        .await
+        .expect_err("oversized body must be rejected");
+    assert!(
+        matches!(err, NotesError::TooLarge { size, max } if max == MAX_MCP_BODY_BYTES && size > max),
+        "got: {err:?}"
+    );
+}
+
+// Finding #71, error path: an upstream 500 with an oversized body must
+// surface the STATUS (the cap must not mask it, and the body must not be
+// carried into the error message).
+#[tokio::test]
+async fn mcp_oversized_error_body_surfaces_the_status() {
+    use dnd_companion_notes::mcp::MAX_MCP_BODY_BYTES;
+
+    let server = MockServer::start().await;
+    mount_handshake(&server, "sess-big").await;
+    let huge = "x".repeat(MAX_MCP_BODY_BYTES + 1);
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(ResponseTemplate::new(500).set_body_string(huge))
+        .mount(&server)
+        .await;
+
+    let client = mcp_client(&server);
+    let err = client
+        .call_tool("search-notes", json!({"query": "x"}))
+        .await
+        .expect_err("500 with oversized body must fail");
+    assert!(
+        matches!(err, NotesError::Upstream { status: 500, .. }),
+        "got: {err:?}"
+    );
+    assert!(
+        !format!("{err:?}").contains(&"x".repeat(40)),
+        "the oversized body must not be carried into the error message"
+    );
+}
+
+/// Mounts the initialize + notifications handshake mocks with one session.
+async fn mount_handshake(server: &MockServer, session: &str) {
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .insert_header("mcp-session-id", session)
+                .set_body_string(
+                    json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"silverbullet-mcp","version":"1.3.0"}}}).to_string(),
+                ),
+        )
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(
+            json!({"method": "notifications/initialized"}),
+        ))
+        .respond_with(ResponseTemplate::new(202))
+        .mount(server)
+        .await;
+}
