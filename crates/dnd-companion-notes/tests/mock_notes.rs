@@ -484,3 +484,176 @@ async fn read_note_maps_content_and_not_found() {
     ));
     assert!(strict.calls.lock().unwrap().is_empty());
 }
+
+// Finding #67: the MCP server drops its in-memory sessions on restart
+// (update.sh restarts silverbullet-mcp on every update) and then answers
+// 404 "Session not found" for the cached id. The client must clear the
+// cached session, re-initialize, and retry the call ONCE.
+#[tokio::test]
+async fn mcp_404_with_cached_session_reinitializes_and_recovers() {
+    let server = MockServer::start().await;
+    // Wiremock matches the first mounted mock that fits; a mock with
+    // `up_to_n_times(n)` stops matching after n matches. So: the FIRST
+    // initialize hands out the doomed session, every later one hands out
+    // the fresh session.
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .insert_header("mcp-session-id", "sess-old")
+                .set_body_string(
+                    json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"silverbullet-mcp","version":"1.3.0"}}}).to_string(),
+                ),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .insert_header("mcp-session-id", "sess-reborn")
+                .set_body_string(
+                    json!({"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"silverbullet-mcp","version":"1.3.0"}}}).to_string(),
+                ),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(
+            json!({"method": "notifications/initialized"}),
+        ))
+        .respond_with(ResponseTemplate::new(202))
+        .mount(&server)
+        .await;
+    // The expired session's tools/call answers the server's 404 body.
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .and(header("mcp-session-id", "sess-old"))
+        .respond_with(ResponseTemplate::new(404).set_body_string(
+            json!({"jsonrpc":"2.0","error":{"code":-32000,"message":"Session not found. Initialize a new session without a session ID."}}).to_string(),
+        ))
+        .mount(&server)
+        .await;
+    // The retried tools/call (fresh session id) succeeds.
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .and(header("mcp-session-id", "sess-reborn"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(rpc_result(json!({
+                    "content": [{"type":"text","text":"recovered"}],
+                    "isError": false
+                }))),
+        )
+        .mount(&server)
+        .await;
+
+    let client = mcp_client(&server);
+    let result = client
+        .call_tool("search-notes", json!({"query": "journal"}))
+        .await
+        .expect("must recover after the re-initialize");
+    assert_eq!(result.text, "recovered");
+    assert!(!result.is_error);
+
+    // The recovery path ran: two initialize handshakes, the successful
+    // call carried the fresh session, the expired one got exactly one 404.
+    let requests = server.received_requests().await.unwrap();
+    let initializes = requests
+        .iter()
+        .filter(|r| {
+            let body = String::from_utf8_lossy(&r.body);
+            body.contains("initialize") && !body.contains("notifications")
+        })
+        .count();
+    assert_eq!(
+        initializes, 2,
+        "must re-initialize exactly once after the 404"
+    );
+    let calls_with_new_session = requests
+        .iter()
+        .filter(|r| {
+            r.headers
+                .get("mcp-session-id")
+                .map(|v| v == "sess-reborn")
+                .unwrap_or(false)
+        })
+        .count();
+    assert!(
+        calls_with_new_session >= 1,
+        "retry must carry the fresh session"
+    );
+}
+
+// Finding #67, second pin: a 404 with NO cached session must not loop —
+// the failure surfaces without a second initialize.
+#[tokio::test]
+async fn mcp_404_without_cached_session_does_not_reinitialize() {
+    let server = MockServer::start().await;
+    // The handshake succeeds but hands out NO session id header — the
+    // client's cache stays empty.
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "initialize"})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(
+                    json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"silverbullet-mcp","version":"1.3.0"}}}).to_string(),
+                ),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(
+            json!({"method": "notifications/initialized"}),
+        ))
+        .respond_with(ResponseTemplate::new(202))
+        .mount(&server)
+        .await;
+    // Every tools/call 404s (and no session header was ever attached).
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({"method": "tools/call"})))
+        .respond_with(ResponseTemplate::new(404).set_body_string("not found"))
+        .mount(&server)
+        .await;
+
+    let client = mcp_client(&server);
+    let err = client
+        .call_tool("search-notes", json!({"query": "x"}))
+        .await
+        .expect_err("must fail");
+    assert!(
+        matches!(err, NotesError::Upstream { status: 404, .. }),
+        "got: {err:?}"
+    );
+
+    let requests = server.received_requests().await.unwrap();
+    let initializes = requests
+        .iter()
+        .filter(|r| {
+            let body = String::from_utf8_lossy(&r.body);
+            body.contains("initialize") && !body.contains("notifications")
+        })
+        .count();
+    assert_eq!(initializes, 1, "no re-initialize without a cached session");
+    let calls = requests
+        .iter()
+        .filter(|r| {
+            let body = String::from_utf8_lossy(&r.body);
+            body.contains("tools/call")
+        })
+        .count();
+    assert_eq!(calls, 1, "exactly one tools/call — no retry loop");
+}

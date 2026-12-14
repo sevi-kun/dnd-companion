@@ -210,14 +210,33 @@ impl McpClient for SilverBulletMcp {
         let name = name.to_string();
         Box::pin(async move {
             self.ensure_initialized().await?;
-            let id = JSONRPC_ID.fetch_add(1, Ordering::Relaxed);
-            let request = json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "tools/call",
-                "params": { "name": name, "arguments": arguments }
-            });
-            let payload = self.post(&request, true).await?;
+            // Finding #67: the server drops its in-memory sessions on
+            // restart (update.sh restarts silverbullet-mcp on every
+            // update) and then answers 404 "Session not found" for the
+            // cached id — forever, if the client never re-initializes.
+            // MCP Streamable-HTTP session-expiry semantics: on a 404
+            // while a session id was attached, clear the cache and
+            // retry the whole send ONCE (the retry re-runs
+            // `ensure_initialized` → a fresh `initialize`). Never a
+            // loop: a second expiry surfaces as the error.
+            let payload = match self.send_tool_call(&name, &arguments).await {
+                SendOutcome::Ok(payload) => payload,
+                SendOutcome::SessionExpired => {
+                    *lock_session(&self.session) = None;
+                    self.ensure_initialized().await?;
+                    match self.send_tool_call(&name, &arguments).await {
+                        SendOutcome::Ok(payload) => payload,
+                        SendOutcome::SessionExpired => {
+                            return Err(NotesError::Upstream {
+                                status: 404,
+                                message: "MCP session expired again after re-initialize".into(),
+                            });
+                        }
+                        SendOutcome::Err(err) => return Err(err),
+                    }
+                }
+                SendOutcome::Err(err) => return Err(err),
+            };
             if let Some(error) = payload.get("error") {
                 return Err(NotesError::Upstream {
                     status: 200,
@@ -246,6 +265,40 @@ impl McpClient for SilverBulletMcp {
                 is_error,
             })
         })
+    }
+}
+
+/// One `tools/call` send attempt.
+enum SendOutcome {
+    Ok(Value),
+    Err(NotesError),
+    /// 404 while a session id was attached: the server dropped the
+    /// session (Streamable-HTTP session-expiry semantics — the server
+    /// restart case of finding #67). Signal to clear + re-initialize.
+    SessionExpired,
+}
+
+impl SilverBulletMcp {
+    /// Sends one `tools/call` request and classifies the outcome.
+    async fn send_tool_call(&self, name: &str, arguments: &Value) -> SendOutcome {
+        let id = JSONRPC_ID.fetch_add(1, Ordering::Relaxed);
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        });
+        // Whether this attempt carries a session id: a 404 without one
+        // is an upstream problem, not an expiry — it must not trigger
+        // the retry (finding #67: no cached session → no loop).
+        let had_session = lock_session(&self.session).is_some();
+        match self.post(&request, true).await {
+            Ok(payload) => SendOutcome::Ok(payload),
+            Err(NotesError::Upstream { status: 404, .. }) if had_session => {
+                SendOutcome::SessionExpired
+            }
+            Err(err) => SendOutcome::Err(err),
+        }
     }
 }
 
