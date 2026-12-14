@@ -521,7 +521,14 @@ pub async fn send_message(
         let client: &dyn dnd_companion_ai::LlmClient = &*client;
         let tx2 = tx.clone();
         let mut sink = move |ev: LoopEvent| {
+            // The loop's own Done is not forwarded: the route below emits the
+            // single authoritative `done` (with messageId/citations) after
+            // persisting, so every turn ends in exactly one done/error event.
+            if matches!(ev, LoopEvent::Done) {
+                return;
+            }
             let event = match ev {
+                LoopEvent::Done => unreachable!("handled above"),
                 LoopEvent::Delta(d) => sse_event("delta", &json!({"text": d})),
                 LoopEvent::ToolStart { name } => {
                     sse_event("tool", &json!({"name": name, "phase": "start"}))
@@ -541,7 +548,6 @@ pub async fn send_message(
                         })).collect::<Vec<_>>(),
                     }),
                 ),
-                LoopEvent::Done => sse_event("done", &json!({})),
             };
             let _ = tx2.send(Ok(event));
         };
