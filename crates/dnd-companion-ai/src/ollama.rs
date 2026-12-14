@@ -363,7 +363,11 @@ impl LlmClient for OllamaClient {
                 Ok(res) => res,
             });
         // 4. Convert chunks into stream events (deltas, tool calls, done).
-        let events = timed.flat_map(|res: Result<ChatChunk, LlmError>| {
+        // Tool-call ids come from a stream-wide counter, not a per-chunk
+        // index: a model that splits tool_calls across NDJSON chunks must
+        // not produce colliding ids (review #53).
+        let mut next_call_id = 0usize;
+        let events = timed.flat_map(move |res: Result<ChatChunk, LlmError>| {
             let events = match res {
                 Err(e) => vec![Err(e)],
                 Ok(chunk) => {
@@ -377,11 +381,14 @@ impl LlmClient for OllamaClient {
                         if let Some(calls) = msg.tool_calls {
                             let converted: Vec<ToolCall> = calls
                                 .into_iter()
-                                .enumerate()
-                                .map(|(i, c)| ToolCall {
-                                    id: format!("call-{i}"),
-                                    name: c.function.name,
-                                    arguments: normalize_arguments(c.function.arguments),
+                                .map(|c| {
+                                    let id = format!("call-{next_call_id}");
+                                    next_call_id += 1;
+                                    ToolCall {
+                                        id,
+                                        name: c.function.name,
+                                        arguments: normalize_arguments(c.function.arguments),
+                                    }
                                 })
                                 .collect();
                             if !converted.is_empty() {
