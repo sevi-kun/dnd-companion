@@ -1,10 +1,12 @@
 //! All axum routes.
 
+pub mod admin;
 pub mod characters;
 pub mod dashboard;
 pub mod health;
 pub mod login;
 pub mod proxy;
+pub mod rules;
 pub mod static_assets;
 
 use axum::Router;
@@ -71,6 +73,11 @@ pub fn router(state: AppState) -> Router {
         // Authenticated routes.
         .route("/", get(dashboard::dashboard))
         .route("/logout", post(login::logout))
+        // Rules index (M3): quick search for the docs panel (any
+        // authenticated user), admin status + re-index (owner-only).
+        .route("/rules/search", get(rules::search))
+        .route("/admin/index", get(admin::index_status))
+        .route("/admin/index/rebuild", post(admin::rebuild))
         .merge(character_forms)
         .merge(character_pages)
         .merge(sync)
