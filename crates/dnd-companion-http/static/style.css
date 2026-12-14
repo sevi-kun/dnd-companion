@@ -261,3 +261,286 @@ iframe {
 @media print {
     .topbar, .side-panel, .chat-panel { display: none; }
 }
+
+/* --- M2: character sheet ---------------------------------------------------- */
+
+.sheet-pane { display: flex; flex-direction: column; }
+
+.sheet-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.4rem 0.6rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-raised);
+    flex-wrap: wrap;
+}
+
+.char-list { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+
+.char-chip {
+    padding: 0.2rem 0.6rem;
+    font-size: 0.85rem;
+    border-radius: 999px;
+}
+
+.char-chip.active {
+    background: var(--accent);
+    color: var(--accent-text);
+    border-color: var(--accent);
+}
+
+.btn {
+    display: inline-block;
+    background: var(--bg-raised);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.3rem 0.7rem;
+    font: inherit;
+    font-size: 0.9rem;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.btn:hover { border-color: var(--accent); }
+.btn-primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+.btn-danger { color: var(--danger); }
+
+.sheet-scroll { flex: 1; overflow-y: auto; padding: 0.6rem 0.8rem; }
+
+.sheet-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.sheet-name { margin: 0; font-size: 1.3rem; }
+
+.sheet-sub { margin: 0.2rem 0 0; color: var(--text-dim); font-size: 0.85rem; display: flex; gap: 0.6rem; flex-wrap: wrap; }
+
+.badge {
+    background: var(--bg-raised);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    border-radius: 999px;
+    padding: 0.05rem 0.55rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.sheet-actions { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+
+.sheet-section { margin-bottom: 0.9rem; }
+.sheet-section h3 {
+    margin: 0 0 0.35rem;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-dim);
+}
+
+.stat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+    gap: 0.4rem;
+}
+
+.stat-cell {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: var(--bg-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.3rem 0.5rem;
+    position: relative;
+    flex-wrap: wrap;
+}
+
+.stat-label { font-size: 0.78rem; color: var(--text-dim); flex: 1; min-width: 4rem; }
+
+.stat-value { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* Computed values are visually distinct from manual fields (spec §4.3). */
+.stat-value.computed { color: var(--focus); }
+.stat-value.manual { color: var(--text); }
+.stat-value.overridden { color: var(--accent); }
+
+.stat-cell.overridden { border-color: var(--accent); }
+
+.edited-flag {
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    background: var(--accent);
+    color: var(--accent-text);
+    border-radius: 4px;
+    padding: 0.05rem 0.3rem;
+    cursor: help;
+}
+
+.ovr-edit summary {
+    cursor: pointer;
+    color: var(--text-dim);
+    font-size: 0.8rem;
+    list-style: none;
+}
+.ovr-edit summary::before { content: "✎ "; }
+.ovr-edit[open] summary { color: var(--accent); }
+.ovr-edit form { display: flex; gap: 0.3rem; align-items: center; flex-wrap: wrap; margin-top: 0.3rem; }
+.ovr-edit input[type="text"] {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text);
+    font: inherit;
+    padding: 0.15rem 0.35rem;
+}
+.ovr-edit button { padding: 0.15rem 0.45rem; font-size: 0.8rem; }
+.field-error { color: var(--danger); font-size: 0.8rem; margin: 0.2rem 0 0; width: 100%; }
+
+.ability-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    background: var(--bg-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.35rem 0.5rem;
+}
+.ability-cell .stat-cell { background: transparent; border: 0; padding: 0; }
+
+.skill-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+    gap: 0.3rem;
+}
+
+.skill-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    border-bottom: 1px dashed var(--border);
+    padding: 0.15rem 0;
+}
+.skill-name { flex: 1; font-size: 0.85rem; }
+.skill-row .stat-cell { border: 0; background: transparent; padding: 0; }
+
+.sheet-table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+.sheet-table th, .sheet-table td {
+    text-align: left;
+    padding: 0.25rem 0.5rem;
+    border-bottom: 1px solid var(--border);
+}
+.sheet-table th { color: var(--text-dim); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; }
+.damage { color: var(--text-dim); }
+
+.ref-list { margin: 0.2rem 0; padding-left: 1.2rem; columns: 2; font-size: 0.9rem; }
+.purse { font-variant-numeric: tabular-nums; }
+.sheet-notes { white-space: pre-wrap; margin: 0.2rem 0; }
+
+.offline-status {
+    position: fixed;
+    left: 50%;
+    bottom: 0.6rem;
+    transform: translateX(-50%);
+    background: var(--accent);
+    color: var(--accent-text);
+    border-radius: 999px;
+    padding: 0.25rem 0.9rem;
+    font-size: 0.85rem;
+    z-index: 20;
+    margin: 0;
+}
+
+/* --- M2: forms (create/edit/import) ---------------------------------------- */
+
+.form-page { display: block; overflow-y: auto; }
+
+.form-card {
+    max-width: 56rem;
+    margin: 1rem auto;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.2rem 1.4rem;
+}
+
+.form-card h1 { margin-top: 0; }
+
+.sheet-form fieldset {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin: 0 0 0.8rem;
+    padding: 0.6rem 0.8rem;
+}
+.sheet-form legend { color: var(--text-dim); font-size: 0.85rem; padding: 0 0.3rem; }
+.sheet-form label { display: block; font-size: 0.85rem; color: var(--text-dim); margin: 0.3rem 0; }
+.sheet-form input[type="text"], .sheet-form input[type="number"], .sheet-form select, .sheet-form textarea {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: var(--text);
+    font: inherit;
+    padding: 0.35rem 0.5rem;
+    width: 100%;
+}
+.sheet-form textarea { font-family: ui-monospace, monospace; font-size: 0.85rem; }
+.sheet-form fieldset.inline label { display: inline-flex; gap: 0.3rem; align-items: center; margin-right: 0.8rem; }
+.sheet-form input[type="radio"], .sheet-form input[type="checkbox"] { width: auto; }
+
+.score-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+    gap: 0.4rem;
+}
+
+.form-table { border-collapse: collapse; width: 100%; }
+.form-table th { text-align: left; font-size: 0.78rem; color: var(--text-dim); padding: 0.2rem 0.4rem; }
+.form-table td { padding: 0.2rem 0.3rem; }
+
+.form-errors {
+    color: var(--danger);
+    border: 1px solid var(--danger);
+    border-radius: var(--radius);
+    padding: 0.5rem 0.9rem;
+    font-size: 0.9rem;
+}
+
+.form-actions { display: flex; gap: 0.5rem; margin-top: 0.6rem; }
+
+.import-preview { margin-top: 1rem; }
+.diff-table { border-collapse: collapse; width: 100%; font-size: 0.85rem; margin: 0.5rem 0; }
+.diff-table th, .diff-table td { border-bottom: 1px solid var(--border); text-align: left; padding: 0.25rem 0.5rem; vertical-align: top; }
+.diff-table code { font-size: 0.8rem; word-break: break-all; }
+.warnings summary { cursor: pointer; color: var(--accent); }
+
+/* --- M2: print-friendly one-shot sheet (spec §6) ----------------------------- */
+
+@media print {
+    .no-print, .topbar, .side-panel, .chat-panel, .offline-status { display: none !important; }
+    body, .print-page { background: #fff !important; color: #000 !important; }
+    .layout { display: block; padding: 0; }
+    .pane { border: 0; background: #fff; }
+    .sheet-scroll { overflow: visible; padding: 0; }
+    .stat-value.computed { color: #000; }
+    .stat-cell, .ability-cell { border: 1px solid #999; background: #fff; }
+    .sheet-table th, .sheet-table td { border-bottom: 1px solid #999; color: #000; }
+    .sheet-section { break-inside: avoid; }
+    .print-sheet { max-width: 46rem; margin: 0 auto; padding: 1rem; color: #000; }
+    .print-sheet .badge { color: #000; border-color: #000; }
+}
+
+/* Tablet-width (spec §6): the sheet grid stays usable, tables scroll. */
+@media (max-width: 900px) {
+    .sheet-scroll { overflow-x: auto; }
+    .stat-grid { grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); }
+    .ref-list { columns: 1; }
+    .form-card { margin: 0.5rem; padding: 0.8rem; }
+}

@@ -5,11 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark light">
     <title>Dashboard — dnd-companion</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
     <link rel="stylesheet" href="/static/style.css">
     <script src="/static/htmx.min.js" defer></script>
     <script src="/static/app.js" defer></script>
 </head>
-<body class="dashboard" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+<body class="dashboard" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+      data-docs-edition="{{ docs_edition_default }}">
     <header class="topbar">
         <h1>dnd-companion</h1>
         <span class="user-chip" id="user-chip">{{ username }} · {{ role }}</span>
@@ -25,13 +27,7 @@
     </header>
 
     <main class="layout" id="layout">
-        <section class="pane sheet-pane" id="sheet-pane" aria-label="Character sheet">
-            <div class="placeholder-card">
-                <h2>Character sheet</h2>
-                <p>Character sheets land in milestone M2.</p>
-                <p class="hint">Signed in as {{ username }}.</p>
-            </div>
-        </section>
+        {{ sheet_pane_html|safe }}
 
         <aside class="pane side-panel" id="docs-panel" hidden aria-label="Rules reference (5e.tools)">
             <div class="panel-header">
@@ -74,6 +70,8 @@
             </div>
         </section>
     </main>
+
+    <p id="offline-status" class="offline-status" hidden>Offline — sheet edits are queued and will sync on reconnect.</p>
 
     <noscript>
         <p class="noscript-note">The panels and sign-out need JavaScript

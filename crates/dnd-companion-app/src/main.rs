@@ -173,22 +173,38 @@ async fn create_account(args: &[String], default_role: &str) -> Result<()> {
     Ok(())
 }
 
+/// Reads a password from stdin. On a terminal the input is hidden (no echo,
+/// M1 deferred item, via `rpassword`); when stdin is piped (scripts,
+/// containers) a plain line is read instead so automation keeps working.
 fn read_password() -> Result<String> {
-    eprint!("Password (typed input hidden by your terminal is not available here; pipe it in): ");
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .context("could not read the password")?;
-    eprintln!();
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        eprint!("Password: ");
+        let pw = rpassword::read_password().context("could not read the password")?;
+        eprintln!();
+        return Ok(pw);
+    }
+    eprint!("Password (piped stdin; pipe it in): ");
+    read_line_stdin()
 }
 
 fn read_password_confirm() -> Result<String> {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        eprint!("Confirm password: ");
+        let pw = rpassword::read_password().context("could not read the password confirmation")?;
+        eprintln!();
+        return Ok(pw);
+    }
     eprint!("Confirm password: ");
+    read_line_stdin()
+}
+
+fn read_line_stdin() -> Result<String> {
     let mut line = String::new();
     std::io::stdin()
         .read_line(&mut line)
-        .context("could not read the password confirmation")?;
+        .context("could not read from stdin")?;
     eprintln!();
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }

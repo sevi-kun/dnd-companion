@@ -1,0 +1,175 @@
+{#- The sheet pane: character switcher + active sheet (or empty state).
+    Rendered embedded in the dashboard and returned standalone by
+    POST /characters/{id}/activate (outerHTML swap of #sheet-pane). -#}
+<section class="pane sheet-pane" id="sheet-pane"
+         {% if let Some(a) = active %}data-character-id="{{ a.id }}" data-revision="{{ a.revision }}" data-ruleset="{{ a.ruleset }}"{% endif %}>
+    <div class="sheet-toolbar no-print">
+        <div class="char-list" role="group" aria-label="Characters">
+            {% for c in characters %}
+            <button type="button" class="char-chip{% if c.active %} active{% endif %}"
+                    hx-post="/characters/{{ c.id }}/activate" hx-target="#sheet-pane" hx-swap="outerHTML"
+                    title="ruleset {{ c.ruleset }}{% if c.active %} (active){% endif %}">{{ c.name }}</button>
+            {% endfor %}
+        </div>
+        <span class="topbar-spacer"></span>
+        <a class="btn" href="/characters/new" title="Create a character (manual)">+ New</a>
+        <a class="btn" href="/characters/import" title="Import a sheet JSON">Import</a>
+    </div>
+
+    {% if let Some(active) = active %}
+    {% let character_id = active.id %}
+    <div class="sheet-scroll">
+        <header class="sheet-header">
+            <div>
+                <h2 class="sheet-name">{{ active.name }}</h2>
+                <p class="sheet-sub">
+                    <span class="badge" title="Ruleset (immutable after creation)">{{ active.ruleset }}</span>
+                    {% if !active.classes.is_empty() %}
+                    <span>Level {{ active.level }} · {{ active.classes|join(", ") }}</span>
+                    {% else %}
+                    <span>Level {{ active.level }} · no class yet</span>
+                    {% endif %}
+                    {% if let Some(sp) = active.species %}<span>Species {{ sp }}</span>{% endif %}
+                    {% if let Some(bg) = active.background %}<span>Background {{ bg }}</span>{% endif %}
+                </p>
+            </div>
+            <div class="sheet-actions no-print">
+                <a class="btn" href="/characters/{{ active.id }}/edit" title="Edit all manual fields">Edit</a>
+                <a class="btn" href="/characters/{{ active.id }}/print" target="_blank" rel="noopener" title="Print-friendly sheet">Print</a>
+                <a class="btn" href="/characters/{{ active.id }}/export.json" title="Download versioned JSON">JSON</a>
+                <a class="btn" href="/characters/{{ active.id }}/export.md" title="Download markdown">MD</a>
+                <button type="button" class="btn btn-danger" hx-post="/characters/{{ active.id }}/delete"
+                        hx-swap="none" hx-confirm="Archive '{{ active.name }}'? This cannot be undone.">Archive</button>
+            </div>
+        </header>
+
+        <section class="sheet-section" aria-label="Abilities">
+            <h3>Abilities</h3>
+            <div class="stat-grid">
+                {% for row in active.ability_rows %}
+                {% let cell = row.mod_cell %}
+                <div class="ability-cell">
+                    <span class="stat-label">{{ row.ability }}</span>
+                    <span class="stat-value manual" title="manual score">{{ row.score }}</span>
+                    {% include "field_row.html" %}
+                </div>
+                {% endfor %}
+            </div>
+        </section>
+
+        <section class="sheet-section" aria-label="Vitals">
+            <h3>Vitals</h3>
+            <div class="stat-grid">
+                {% for cell in active.stat_cells %}
+                {% include "field_row.html" %}
+                {% endfor %}
+                <div class="stat-cell">
+                    <span class="stat-label">Speed</span>
+                    <span class="stat-value manual" title="manual field">{{ active.speed.unwrap_or(0) }}</span>
+                </div>
+                <div class="stat-cell">
+                    <span class="stat-label">HP</span>
+                    <span class="stat-value manual" title="manual field (you roll the dice)">{{ active.hit_points.current }}/{{ active.hit_points.max }}{% if active.hit_points.temporary > 0 %} (+{{ active.hit_points.temporary }}){% endif %}</span>
+                </div>
+                <div class="stat-cell">
+                    <span class="stat-label">Inspiration</span>
+                    <span class="stat-value manual">{% if active.inspiration %}yes{% else %}no{% endif %}</span>
+                </div>
+                <div class="stat-cell">
+                    <span class="stat-label">Death saves</span>
+                    <span class="stat-value manual" title="manual field">{{ active.death_saves.0 }}✓ / {{ active.death_saves.1 }}✗</span>
+                </div>
+            </div>
+            {% if !active.carrying_note.is_empty() %}
+            <p class="hint">{{ active.carrying_note }}</p>
+            {% endif %}
+        </section>
+
+        <section class="sheet-section" aria-label="Skills">
+            <h3>Skills</h3>
+            <div class="skill-grid">
+                {% for row in active.skill_rows %}
+                {% let cell = row.mod_cell %}
+                <div class="skill-row">
+                    <span class="skill-name">{{ row.skill }} <em class="hint">{{ row.proficiency }}</em></span>
+                    {% include "field_row.html" %}
+                </div>
+                {% endfor %}
+            </div>
+        </section>
+
+        {% if !active.attacks.is_empty() %}
+        <section class="sheet-section" aria-label="Attacks">
+            <h3>Attacks <span class="hint">(static bonuses only — you roll the dice)</span></h3>
+            <table class="sheet-table">
+                <thead><tr><th>Attack</th><th>Ability</th><th>Prof</th><th>Bonus</th><th>Damage</th></tr></thead>
+                <tbody>
+                {% for a in active.attacks %}
+                    <tr>
+                        <td>{{ a.name }}</td>
+                        <td>{{ a.ability }}</td>
+                        <td>{% if a.proficient %}✓{% endif %}</td>
+                        <td>
+                            {% let cell = a.bonus_cell %}
+                            <span class="stat-value{% if cell.overridden %} overridden{% endif %}"
+                                  {% if let Some(c) = cell.computed %}title="computed: {{ c }}"{% endif %}>{{ cell.value }}</span>
+                            {% if cell.overridden %}<span class="edited-flag" {% if let Some(c) = cell.computed %}title="computed: {{ c }}"{% endif %}>edited</span>{% endif %}
+                        </td>
+                        <td class="damage">{{ a.damage }}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </section>
+        {% endif %}
+
+        {% if !active.spells.is_empty() || !active.features.is_empty() %}
+        <section class="sheet-section" aria-label="Spells and features">
+            {% if !active.spells.is_empty() %}
+            <h3>Spells</h3>
+            <ul class="ref-list">{% for s in active.spells %}<li>{{ s }}</li>{% endfor %}</ul>
+            {% endif %}
+            {% if !active.features.is_empty() %}
+            <h3>Features</h3>
+            <ul class="ref-list">{% for f in active.features %}<li>{{ f }}</li>{% endfor %}</ul>
+            {% endif %}
+        </section>
+        {% endif %}
+
+        {% if !active.inventory.is_empty() %}
+        <section class="sheet-section" aria-label="Inventory">
+            <h3>Inventory</h3>
+            <table class="sheet-table">
+                <thead><tr><th>Item</th><th>Qty</th><th>Wt</th><th>Notes</th></tr></thead>
+                <tbody>
+                {% for i in active.inventory %}
+                    <tr><td>{{ i.item }}</td><td>{{ i.qty }}</td>
+                        <td>{% if let Some(w) = i.weight %}{{ w }} lb{% endif %}</td>
+                        <td>{{ i.notes }}</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </section>
+        {% endif %}
+
+        <section class="sheet-section" aria-label="Purse">
+            <h3>Purse</h3>
+            <p class="purse">{{ active.currency.cp }} cp · {{ active.currency.sp }} sp · {{ active.currency.ep }} ep · {{ active.currency.gp }} gp · {{ active.currency.pp }} pp</p>
+        </section>
+
+        {% if !active.notes.is_empty() %}
+        <section class="sheet-section" aria-label="Notes">
+            <h3>Notes</h3>
+            <p class="sheet-notes">{{ active.notes }}</p>
+        </section>
+        {% endif %}
+    </div>
+    {% else %}
+    <div class="placeholder-card">
+        <h2>No character yet</h2>
+        <p>Create a character manually, or import a sheet JSON.</p>
+        <p><a class="btn" href="/characters/new">+ New character</a>
+           <a class="btn" href="/characters/import">Import</a></p>
+    </div>
+    {% endif %}
+</section>

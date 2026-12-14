@@ -6,15 +6,27 @@
 //! unit-testable. External systems sit behind traits in the crates that own
 //! them; the app injects implementations.
 //!
-//! Domain logic lands with M2 (see `docs/SPEC.md` §4.2–4.4 and §9).
+//! Module map (M2):
+//! - [`ruleset`]: the immutable per-character ruleset (2014 / 2024);
+//! - [`ruleref`]: the `name|source` identity of every rules entity;
+//! - [`sheet`]: the versioned sheet schema and its validation;
+//! - [`derive`]: the derived-stat engine per ruleset;
+//! - [`abilities`]: creation-time ability-score methods (array / point buy /
+//!   manual);
+//! - [`patch`]: canonical field keys, overrides, field-level patches (the
+//!   offline sync unit), and filename sanitization;
+//! - [`importexport`]: strict import validation with quarantine, canonical
+//!   export (byte-identical round trip), preview diffs, markdown rendering.
 
-/// Asserts the M0 bootstrap: the workspace compiles and the test harness runs.
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn bootstrap_harness_runs() {
-        // Placeholder until M2 brings the sheet model; proves `cargo test`
-        // executes green in the bootstrap workspace.
-        assert_eq!(2 + 2, 4);
-    }
-}
+pub mod abilities;
+pub mod derive;
+pub mod importexport;
+pub mod patch;
+pub mod ruleref;
+pub mod ruleset;
+pub mod sheet;
+
+pub use derive::{Derived, derive};
+pub use ruleref::RuleRef;
+pub use ruleset::Ruleset;
+pub use sheet::Sheet;

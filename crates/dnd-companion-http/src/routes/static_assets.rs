@@ -37,7 +37,19 @@ static ASSETS: &[Asset] = &[
         mime: "text/plain; charset=utf-8",
         body: include_bytes!("../../static/LICENSE-htmx.txt"),
     },
+    Asset {
+        path: "favicon.svg",
+        mime: "image/svg+xml",
+        body: include_bytes!("../../static/favicon.svg"),
+    },
 ];
+
+/// `GET /favicon.ico`: the M1-deferred favicon route. Modern browsers accept
+/// SVG content at this path; the same bytes are also linked explicitly as
+/// `/static/favicon.svg` in the templates.
+pub async fn favicon() -> Response {
+    serve("image/svg+xml", include_bytes!("../../static/favicon.svg"))
+}
 
 /// The service worker, served at `/sw.js` (root scope).
 pub async fn service_worker() -> Response {

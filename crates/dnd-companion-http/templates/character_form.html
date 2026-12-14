@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>{% if is_new %}New character{% else %}Edit character{% endif %} — dnd-companion</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/htmx.min.js" defer></script>
+    <script src="/static/app.js" defer></script>
+</head>
+<body class="form-page" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+    <main class="form-card">
+        <h1>{% if is_new %}New character{% else %}Edit character{% endif %}</h1>
+        <p class="hint">Fully manual path (spec §4.2) — no AI involved. Fields marked
+        <span class="computed">computed</span> on the sheet are derived from these values.</p>
+
+        {% if !errors.is_empty() %}
+        <ul class="form-errors" role="alert">
+            {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+
+        <form method="post" action="{{ action }}" hx-post="{{ action }}"
+              hx-target="body" hx-swap="outerHTML" class="sheet-form">
+            <fieldset>
+                <legend>Basics</legend>
+                <label>Name <input type="text" name="name" value="{{ name }}" required maxlength="128"></label>
+                <fieldset class="inline">
+                    <legend>Ruleset (chosen once, immutable afterwards)</legend>
+                    {% if ruleset_locked %}
+                    <span class="badge">{{ ruleset }}</span>
+                    <input type="hidden" name="ruleset" value="{{ ruleset }}">
+                    <span class="hint">immutable after creation</span>
+                    {% else %}
+                    <label><input type="radio" name="ruleset" value="2024" {% if ruleset_2024 %}checked{% endif %}> 2024 (5.5e)</label>
+                    <label><input type="radio" name="ruleset" value="2014" {% if !ruleset_2024 %}checked{% endif %}> 2014 (5e)</label>
+                    {% endif %}
+                </fieldset>
+            </fieldset>
+
+            <fieldset>
+                <legend>Ability scores</legend>
+                {% if is_new %}
+                <label>Method
+                    <select name="ability_method">
+                        <option value="manual" {% if method_manual %}selected{% endif %}>manual (1–30)</option>
+                        <option value="point_buy" {% if method_point_buy %}selected{% endif %}>point buy (27)</option>
+                        <option value="standard_array" {% if method_standard_array %}selected{% endif %}>standard array (15 14 13 12 10 8)</option>
+                    </select>
+                </label>
+                {% endif %}
+                <div class="score-grid">
+                    {% for ab in ["str", "dex", "con", "int", "wis", "cha"] %}
+                    <label>{{ ab }} <input type="number" name="score_{{ ab }}" min="1" max="30"
+                                           value="{{ scores[loop.index0] }}" required></label>
+                    {% endfor %}
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend>Origin</legend>
+                <label>Species (name|source, optional) <input type="text" name="species" value="{{ species }}" maxlength="161" placeholder="elf|phb"></label>
+                <label>Background (name|source, optional) <input type="text" name="background" value="{{ background }}" maxlength="161" placeholder="sage|phb"></label>
+            </fieldset>
+
+            <fieldset>
+                <legend>Classes (multiclass sums levels; max total 20)</legend>
+                <table class="form-table">
+                    <thead><tr><th>Class (name|source)</th><th>Level</th><th>Subclass (optional)</th></tr></thead>
+                    <tbody>
+                    {% for row in class_rows %}
+                    <tr>
+                        <td><input type="text" name="class_ref" value="{{ row.class_ref }}" maxlength="161" placeholder="wizard|phb"></td>
+                        <td><input type="number" name="class_level" value="{{ row.level }}" min="1" max="20" size="3"></td>
+                        <td><input type="text" name="class_subclass" value="{{ row.subclass }}" maxlength="161" placeholder="evocation|phb"></td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </fieldset>
+
+            <fieldset>
+                <legend>Skills</legend>
+                <div class="skill-grid">
+                    {% for s in skill_sels %}
+                    <label>{{ s.name }}
+                        <select name="skill_{{ s.name }}">
+                            <option value="none" {% if s.none %}selected{% endif %}>—</option>
+                            <option value="proficient" {% if s.proficient %}selected{% endif %}>proficient</option>
+                            <option value="expertise" {% if s.expertise %}selected{% endif %}>expertise</option>
+                        </select>
+                    </label>
+                    {% endfor %}
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend>Attacks (static bonus only — no rolling here)</legend>
+                <table class="form-table">
+                    <thead><tr><th>Name</th><th>Ability</th><th>Proficient</th><th>Damage (free text)</th></tr></thead>
+                    <tbody>
+                    {% for row in attack_rows %}
+                    <tr>
+                        <td><input type="text" name="attack_name" value="{{ row.name }}" maxlength="256"></td>
+                        <td><select name="attack_ability">
+                            {% for ab in ["str", "dex", "con", "int", "wis", "cha"] %}
+                            <option value="{{ ab }}" {% if row.is_ability(ab) %}selected{% endif %}>{{ ab }}</option>
+                            {% endfor %}
+                        </select></td>
+                        <td><select name="attack_proficient">
+                            <option value="" {% if !row.proficient %}selected{% endif %}>no</option>
+                            <option value="on" {% if row.proficient %}selected{% endif %}>yes</option>
+                        </select></td>
+                        <td><input type="text" name="attack_damage" value="{{ row.damage }}" maxlength="256" placeholder="1d6+3 piercing"></td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </fieldset>
+
+            <fieldset>
+                <legend>Spells &amp; features (one name|source per line)</legend>
+                <label>Spells <textarea name="spells" rows="4" maxlength="65536" placeholder="fireball|phb">{{ spells }}</textarea></label>
+                <label>Features <textarea name="features" rows="3" maxlength="65536">{{ features }}</textarea></label>
+            </fieldset>
+
+            <fieldset>
+                <legend>Inventory</legend>
+                <table class="form-table">
+                    <thead><tr><th>Item (name|source)</th><th>Qty</th><th>Weight (lb)</th><th>Notes</th></tr></thead>
+                    <tbody>
+                    {% for row in inv_rows %}
+                    <tr>
+                        <td><input type="text" name="inv_ref" value="{{ row.item_ref }}" maxlength="161"></td>
+                        <td><input type="number" name="inv_qty" value="{{ row.qty }}" min="0" size="4"></td>
+                        <td><input type="number" name="inv_weight" value="{{ row.weight }}" min="0" size="4"></td>
+                        <td><input type="text" name="inv_notes" value="{{ row.notes }}" maxlength="4096"></td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </fieldset>
+
+            <fieldset>
+                <legend>Vitals (manual — you roll physical dice and record them)</legend>
+                <div class="score-grid">
+                    <label>HP max <input type="number" name="hp_max" value="{{ hp_max }}" min="0"></label>
+                    <label>HP current <input type="number" name="hp_current" value="{{ hp_current }}" min="0"></label>
+                    <label>HP temp <input type="number" name="hp_temp" value="{{ hp_temp }}" min="0"></label>
+                    <label>Speed <input type="number" name="speed" value="{{ speed }}" min="0" placeholder="30"></label>
+                    <label>Death saves ✓ <input type="number" name="death_successes" value="{{ death_successes }}" min="0" max="3" size="2"></label>
+                    <label>Death saves ✗ <input type="number" name="death_failures" value="{{ death_failures }}" min="0" max="3" size="2"></label>
+                </div>
+                <label><input type="checkbox" name="inspiration" {% if inspiration %}checked{% endif %}> Inspiration</label>
+            </fieldset>
+
+            <fieldset>
+                <legend>Purse</legend>
+                <div class="score-grid">
+                    <label>cp <input type="number" name="cur_cp" value="{{ cur[0] }}" min="0"></label>
+                    <label>sp <input type="number" name="cur_sp" value="{{ cur[1] }}" min="0"></label>
+                    <label>ep <input type="number" name="cur_ep" value="{{ cur[2] }}" min="0"></label>
+                    <label>gp <input type="number" name="cur_gp" value="{{ cur[3] }}" min="0"></label>
+                    <label>pp <input type="number" name="cur_pp" value="{{ cur[4] }}" min="0"></label>
+                </div>
+            </fieldset>
+
+            <fieldset>
+                <legend>Notes</legend>
+                <textarea name="notes" rows="5" maxlength="65536">{{ notes }}</textarea>
+            </fieldset>
+
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary">{% if is_new %}Create character{% else %}Save{% endif %}</button>
+                <a class="btn" href="/">Cancel</a>
+            </div>
+        </form>
+    </main>
+</body>
+</html>
