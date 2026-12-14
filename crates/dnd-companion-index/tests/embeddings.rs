@@ -1,4 +1,4 @@
-//! M4 embeddings seam tests: the writer (Ollama `/api/embeddings` via a
+//! M4 embeddings seam tests: the writer (Ollama `/api/embed` via a
 //! wiremock mock LLM), `vector_search`, case-insensitive citation
 //! resolution (`get_by_ref_ci`), and the re-index stale-vector clear.
 //!
@@ -214,11 +214,11 @@ async fn index_rules_search_port_merges_fts_and_resolves_citations() {
 #[tokio::test]
 async fn embed_against_wiremock_ollama() {
     // The writer talks to the LlmClient port; here the port is the real
-    // Ollama impl against a wiremock server, proving the /api/embeddings
+    // Ollama impl against a wiremock server, proving the /api/embed
     // wiring end to end.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/api/embeddings"))
+        .and(path("/api/embed"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_string(r#"{"embeddings":[[0.1,0.2,0.3],[0.4,0.5,0.6]]}"#),
