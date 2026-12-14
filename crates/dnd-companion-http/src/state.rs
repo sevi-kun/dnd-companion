@@ -1,7 +1,9 @@
 //! Shared application state for the HTTP layer.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use dnd_companion_index::SourceProvider;
 use url::Url;
 
 use crate::auth::LoginRateLimiter;
@@ -23,6 +25,26 @@ pub struct HttpSettings {
     pub notes_url: Url,
 }
 
+/// Rules-index settings injected by the app (M3): the source-provider
+/// list (ADR-007) for the re-index command, the embeddings seam flag,
+/// and the in-memory rebuild-in-progress marker (the transactional
+/// rebuild is all-or-nothing; this flag is presentation state only).
+#[derive(Debug)]
+pub struct IndexSettings {
+    pub providers: Vec<SourceProvider>,
+    pub embeddings_enabled: bool,
+}
+
+impl IndexSettings {
+    /// Test default: no providers (empty index), embeddings off.
+    pub fn empty() -> Self {
+        IndexSettings {
+            providers: Vec::new(),
+            embeddings_enabled: false,
+        }
+    }
+}
+
 impl HttpSettings {
     /// Maps a proxy path prefix to its configured upstream.
     pub fn upstream_for(&self, prefix: &str) -> Option<&Url> {
@@ -40,6 +62,9 @@ struct Inner {
     settings: HttpSettings,
     client: reqwest::Client,
     rate_limiter: LoginRateLimiter,
+    index: IndexSettings,
+    /// True while an owner-triggered background re-index runs.
+    index_running: AtomicBool,
 }
 
 /// Cloneable shared state.
@@ -51,6 +76,7 @@ impl AppState {
         pool: sqlx::SqlitePool,
         settings: HttpSettings,
         rate_limiter: LoginRateLimiter,
+        index: IndexSettings,
     ) -> anyhow::Result<Self> {
         // Plain-http internal client only (no TLS features): every upstream
         // (5e.tools static servers, SilverBullet, MCP, Ollama) is LAN-internal
@@ -67,6 +93,8 @@ impl AppState {
             settings,
             client,
             rate_limiter,
+            index,
+            index_running: AtomicBool::new(false),
         })))
     }
 
@@ -84,5 +112,26 @@ impl AppState {
 
     pub fn rate_limiter(&self) -> &LoginRateLimiter {
         &self.0.rate_limiter
+    }
+
+    pub fn index(&self) -> &IndexSettings {
+        &self.0.index
+    }
+
+    /// Tries to mark a re-index as running; `false` means one is already
+    /// in progress (the endpoint answers 409).
+    pub fn begin_index_run(&self) -> bool {
+        self.0
+            .index_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    pub fn end_index_run(&self) {
+        self.0.index_running.store(false, Ordering::Release);
+    }
+
+    pub fn index_running(&self) -> bool {
+        self.0.index_running.load(Ordering::Acquire)
     }
 }

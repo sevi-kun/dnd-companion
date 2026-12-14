@@ -223,6 +223,39 @@ button[aria-pressed="true"] {
     border-top: 1px solid var(--border);
 }
 
+.search-hit {
+    font: inherit;
+    font-size: 0.75rem;
+    padding: 0.05rem 0.35rem;
+    margin: 0 0.1rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--text);
+    cursor: pointer;
+}
+
+/* Rules-index admin view (M3). */
+.admin-page { grid-template-columns: 1fr; }
+.admin-status {
+    padding: 1rem 1.5rem;
+    overflow-y: auto;
+}
+.admin-status h2 { margin: 1.2rem 0 0.4rem; }
+.admin-note { color: var(--text-dim); font-size: 0.85rem; max-width: 46rem; }
+.index-table { border-collapse: collapse; margin: 0.5rem 0; }
+.index-table th, .index-table td {
+    text-align: left;
+    padding: 0.25rem 0.6rem 0.25rem 0;
+    font-size: 0.85rem;
+    vertical-align: top;
+}
+.index-table th { color: var(--text-dim); font-weight: 600; white-space: nowrap; }
+.type-count { display: inline-block; margin: 0 0.5rem 0.15rem 0; font-size: 0.8rem; }
+.provider-list { margin: 0.25rem 0; }
+.provider-list li { font-size: 0.8rem; }
+.reindex-button { margin-top: 1rem; }
+
 iframe {
     flex: 1;
     width: 100%;
