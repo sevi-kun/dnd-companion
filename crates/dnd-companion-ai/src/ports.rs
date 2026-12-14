@@ -24,6 +24,8 @@ pub enum ToolError {
     InvalidArgs { tool: String, message: String },
     #[error("tool '{tool}' is not available yet: {reason}")]
     Unavailable { tool: String, reason: String },
+    #[error("tool '{tool}': {message}")]
+    NotFound { tool: String, message: String },
     #[error("tool '{tool}' timed out")]
     TimedOut { tool: String },
     #[error("input for '{tool}' too large: {size} bytes (max {max})")]
@@ -104,9 +106,13 @@ pub trait RulesSearch: Send + Sync {
     ) -> BoxFuture<'_, Result<Option<Citation>, ToolError>>;
 }
 
-/// Notes access, as seen by the tool loop. The M5 silverbullet-mcp
-/// implementation lands in `dnd-companion-notes`; until then the stub
-/// answers with a clear "available from M5" tool error.
+/// Notes access, as seen by the tool loop — **read-only by construction**
+/// (M5): `search_notes` and `read_note` execute live against the notes
+/// stack (silverbullet-mcp via `dnd-companion-notes`); the loop's
+/// `write_note` tool never writes anything — it only produces a
+/// [`NoteWriteProposal`] that the HTTP layer persists as a pending
+/// proposal applied exclusively through the CSRF-protected approval route
+/// (the same gate shape as `propose_sheet_patch`).
 pub trait NotesAccess: Send + Sync {
     fn search_notes(
         &self,
@@ -114,9 +120,20 @@ pub trait NotesAccess: Send + Sync {
         limit: u8,
     ) -> BoxFuture<'_, Result<Vec<NoteHit>, ToolError>>;
     fn read_note(&self, path: &str) -> BoxFuture<'_, Result<NoteExcerpt, ToolError>>;
-    /// Note writes always go through the approval gate in the UI; the
-    /// executor itself only ever *proposes*.
-    fn write_note(&self, path: &str, content: &str) -> BoxFuture<'_, Result<(), ToolError>>;
+}
+
+/// One proposed note write (M5): the full new page content plus the base
+/// content the proposal was made against (`None` = the page did not
+/// exist). The approval route re-reads the page immediately before
+/// writing and refuses to clobber a changed base (read-merge-write).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteWriteProposal {
+    /// Validated relative `*.md` path inside the space (CWE-22 jail).
+    pub path: String,
+    /// Content at proposal time (`None` = page absent).
+    pub base_content: Option<String>,
+    /// The full proposed page content (size-capped by the loop).
+    pub new_content: String,
 }
 
 /// A `RulesSearch` that finds nothing — used by tests and by wiring that
