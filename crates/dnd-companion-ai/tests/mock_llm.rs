@@ -164,10 +164,10 @@ async fn capabilities_parses_show_response() {
 }
 
 #[tokio::test]
-async fn embed_calls_api_embeddings_and_validates_count() {
+async fn embed_calls_api_embed_batch_and_validates_count() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/api/embeddings"))
+        .and(path("/api/embed"))
         .and(body_json(
             serde_json::json!({"model": "test-embed-model", "input": ["a", "b"]}),
         ))
@@ -186,7 +186,7 @@ async fn embed_calls_api_embeddings_and_validates_count() {
     // Wrong vector count → InvalidResponse.
     let server2 = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/api/embeddings"))
+        .and(path("/api/embed"))
         .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"embeddings":[[0.1]]}"#))
         .mount(&server2)
         .await;

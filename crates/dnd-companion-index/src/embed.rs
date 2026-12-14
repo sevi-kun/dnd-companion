@@ -1,6 +1,6 @@
 //! The M4 embeddings writer over `rules_embeddings` (ADR-003 seam): when
 //! `DND_LLM_EMBEDDINGS_ENABLED` is on, this module owns writing vectors via
-//! the `LlmClient` port (Ollama `/api/embeddings`) and the vector-search
+//! the `LlmClient` port (Ollama `/api/embed`) and the vector-search
 //! path is `store::vector_search`. Flag off → FTS5 only; the table stays
 //! empty and everything degrades gracefully.
 //!

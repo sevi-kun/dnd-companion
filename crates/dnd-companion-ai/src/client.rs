@@ -169,7 +169,7 @@ pub trait LlmClient: Send + Sync {
     /// the stream with an `Err` item.
     fn chat_stream(&self, req: ChatRequest) -> BoxStream<'static, Result<StreamEvent, LlmError>>;
 
-    /// Embeds texts (Ollama `/api/embeddings`). One vector per input, in
+    /// Embeds texts (Ollama `/api/embed`, the batch endpoint). One vector per input, in
     /// order. Used by the M4 embeddings writer over the rules index.
     fn embed(&self, input: &[String]) -> BoxFuture<'static, Result<Vec<Vec<f32>>, LlmError>>;
 }

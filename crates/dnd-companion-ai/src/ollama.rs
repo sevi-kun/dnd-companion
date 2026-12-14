@@ -1,5 +1,9 @@
 //! The v1 `LlmClient` implementation: Ollama's native API only
-//! (`/api/chat`, `/api/show`, `/api/embeddings` — spec §5.5, ADR-006).
+//! (`/api/chat`, `/api/show`, `/api/embed` — spec §5.5, ADR-006).
+//! Note: the batch embeddings endpoint is `/api/embed` (plural
+//! `embeddings` response); the legacy `/api/embeddings` takes a single
+//! string and answers with a singular `embedding` — live-verified against
+//! a real Ollama, which rejected the plural shape on `/api/embeddings`.
 //!
 //! **All Ollama-specific wire shapes live in this module.** Everything
 //! outside sees only the backend-agnostic types from [`crate::client`].
@@ -399,7 +403,10 @@ impl LlmClient for OllamaClient {
     }
 
     fn embed(&self, input: &[String]) -> BoxFuture<'static, Result<Vec<Vec<f32>>, LlmError>> {
-        let url = match self.api_url("api/embeddings") {
+        // `/api/embed` is the batch endpoint (array `input` → array
+        // `embeddings`). The legacy `/api/embeddings` answers a singular
+        // `embedding` for one string and does not batch — live-verified.
+        let url = match self.api_url("api/embed") {
             Ok(u) => u,
             Err(e) => return Box::pin(async move { Err(e) }),
         };
@@ -425,10 +432,10 @@ impl LlmClient for OllamaClient {
                 });
             }
             let parsed: EmbedResponse = serde_json::from_str(&body)
-                .map_err(|e| LlmError::InvalidResponse(format!("/api/embeddings: {e}")))?;
+                .map_err(|e| LlmError::InvalidResponse(format!("/api/embed: {e}")))?;
             if parsed.embeddings.len() != expected {
                 return Err(LlmError::InvalidResponse(format!(
-                    "/api/embeddings returned {} vectors for {expected} inputs",
+                    "/api/embed returned {} vectors for {expected} inputs",
                     parsed.embeddings.len()
                 )));
             }
