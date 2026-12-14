@@ -545,6 +545,30 @@ async fn proxy_forwards_to_upstream_and_strips_session_cookie() {
     assert!(!headers.contains_key("content-security-policy"));
 }
 
+/// Issue #63: a down proxied backend renders the friendly "backend not
+/// running — see `just dev`" page instead of a raw 502 inside the iframe.
+#[tokio::test]
+async fn proxy_downstream_failure_is_friendly() {
+    let mut settings = base_settings();
+    // 127.0.0.1:9 is a closed port in this environment (the tests'
+    // "unreachable upstream" convention).
+    settings.notes_url = Url::parse("http://127.0.0.1:9").unwrap();
+    let app = test_app_with(settings).await;
+    create_owner(&app, "meridia").await;
+    let session_cookie = login(&app, "meridia", STRONG_PASSWORD).await;
+
+    let (status, headers, body) =
+        send(&app, "GET", "/notes/", &[("cookie", &session_cookie)]).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body.contains("Backend not running"), "{body}");
+    assert!(body.contains("just dev"), "{body}");
+    assert!(body.contains("SilverBullet notes backend"), "{body}");
+    assert_eq!(
+        headers.get("content-type").unwrap(),
+        "text/html; charset=utf-8"
+    );
+}
+
 #[tokio::test]
 async fn proxy_mutating_request_without_csrf_header_is_forwarded() {
     // Finding #17: the embedded apps (e.g. SilverBullet's save API) send
