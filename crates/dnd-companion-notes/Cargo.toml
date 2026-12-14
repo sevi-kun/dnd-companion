@@ -8,3 +8,9 @@ repository.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# M4: the AI tool loop's `NotesAccess` port lives in dnd-companion-ai
+# (ADR-006); this crate implements it (stub until M5 wires
+# silverbullet-mcp). Recorded in docs/SESSIONS/M4.md.
+dnd-companion-ai = { path = "../dnd-companion-ai", version = "0.1.0" }
