@@ -737,6 +737,10 @@ async fn dashboard_controls_are_wired() {
     // No dead placeholder buttons: every <button has type= and either an
     // id, an hx-*, or a form context.
     assert!(!body.contains("disabled>M5"), "labeled-deferral leftovers");
+    // (Finding #69: the stronger half of the #59 pin is
+    // `every_hx_control_target_is_a_registered_route` below — it
+    // enumerates every hx-verb target in every template against the
+    // router. This test keeps the rendered-dashboard ID checks.)
 }
 
 // Finding #66: the raw-backslash prefix escape (live-proven by the review
@@ -816,4 +820,179 @@ async fn proxy_backslash_escape_never_reaches_upstream() {
         "normal proxy traffic must still work"
     );
     assert_eq!(body, "upstream reached");
+}
+
+// Finding #69: the #59 pin now does what its claim says. The old test
+// asserted a hardcoded ID list and three route strings; a newly added
+// dead `hx-post` button would NOT have failed it. This pin enumerates
+// every `hx-(get|post|put|patch|delete)="…"` target across ALL templates
+// and asserts each matches a route registered in the router — so any
+// control whose target is not a real route fails the suite.
+//
+// axum offers no route introspection, so the registered patterns are
+// collected from the router's registration literals (`include_str!` of
+// routes/mod.rs): remove a route there and the pattern disappears here
+// too — the check cannot drift from the actual router.
+
+/// Every template (the four without hx-verb attributes today are scanned
+/// too, so a new control added to ANY template is covered).
+const HX_TEMPLATES: &[(&str, &str)] = &[
+    (
+        "assist_result.html",
+        include_str!("../templates/assist_result.html"),
+    ),
+    (
+        "character_form.html",
+        include_str!("../templates/character_form.html"),
+    ),
+    (
+        "chat_messages.html",
+        include_str!("../templates/chat_messages.html"),
+    ),
+    (
+        "chat_panel.html",
+        include_str!("../templates/chat_panel.html"),
+    ),
+    (
+        "dashboard.html",
+        include_str!("../templates/dashboard.html"),
+    ),
+    (
+        "field_row.html",
+        include_str!("../templates/field_row.html"),
+    ),
+    (
+        "import_page.html",
+        include_str!("../templates/import_page.html"),
+    ),
+    (
+        "import_preview.html",
+        include_str!("../templates/import_preview.html"),
+    ),
+    (
+        "index_status.html",
+        include_str!("../templates/index_status.html"),
+    ),
+    ("login.html", include_str!("../templates/login.html")),
+    (
+        "note_proposal_card.html",
+        include_str!("../templates/note_proposal_card.html"),
+    ),
+    ("print.html", include_str!("../templates/print.html")),
+    (
+        "proposal_card.html",
+        include_str!("../templates/proposal_card.html"),
+    ),
+    (
+        "sheet_pane.html",
+        include_str!("../templates/sheet_pane.html"),
+    ),
+];
+
+/// Collects the `"/…"` path literals of every `.route("…", …)` call in the
+/// router source (single- and multi-line forms).
+fn collect_route_literals(src: &str) -> Vec<String> {
+    let mut routes = Vec::new();
+    let mut rest = src;
+    while let Some(pos) = rest.find(".route(") {
+        rest = &rest[pos + ".route(".len()..];
+        let Some(open) = rest.find('"') else { break };
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('"') else { break };
+        routes.push(after[..close].to_string());
+        rest = &after[close + 1..];
+    }
+    routes
+}
+
+/// Normalizes a template target or a route pattern for comparison:
+/// askama interpolations (`{{ x }}`) and axum params (`{id}`) both become
+/// `{}`; query strings are stripped.
+fn normalize_target(raw: &str) -> String {
+    let path = raw.split('?').next().unwrap_or(raw).to_string();
+    let mut out = String::new();
+    let mut rest = path.as_str();
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        // Askama interpolation: {{ … }}; axum param: {name}.
+        if rest[open..].starts_with("{{") {
+            let Some(close) = rest[open + 2..].find("}}") else {
+                out.push('{');
+                rest = &rest[open + 1..];
+                continue;
+            };
+            out.push_str("{}");
+            rest = &rest[open + 2 + close + 2..];
+        } else {
+            let Some(close) = rest[open + 1..].find('}') else {
+                out.push('{');
+                rest = &rest[open + 1..];
+                continue;
+            };
+            out.push_str("{}");
+            rest = &rest[open + 1 + close + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn every_hx_control_target_is_a_registered_route() {
+    let router_src = include_str!("../src/routes/mod.rs");
+    let registered: Vec<String> = collect_route_literals(router_src)
+        .iter()
+        .map(|r| normalize_target(r))
+        .collect();
+    assert!(
+        !registered.is_empty(),
+        "no route literals found — router source moved?"
+    );
+    // Sanity: the dynamic patterns normalize correctly.
+    assert!(registered.contains(&"/chat/conversations/{}/proposals/{}/approve".to_string()));
+    assert!(registered.contains(&"/notes-proposals/{}/reject".to_string()));
+
+    for (name, src) in HX_TEMPLATES {
+        let mut rest = *src;
+        while let Some(pos) = rest.find("hx-") {
+            rest = &rest[pos..];
+            // Only the verb attributes carry route targets.
+            let verb = if rest.starts_with("hx-get=\"") {
+                "hx-get=\""
+            } else if rest.starts_with("hx-post=\"") {
+                "hx-post=\""
+            } else if rest.starts_with("hx-put=\"") {
+                "hx-put=\""
+            } else if rest.starts_with("hx-patch=\"") {
+                "hx-patch=\""
+            } else if rest.starts_with("hx-delete=\"") {
+                "hx-delete=\""
+            } else {
+                // Skip this (non-verb) attribute occurrence.
+                rest = &rest[3..];
+                continue;
+            };
+            let after = &rest[verb.len()..];
+            let Some(close) = after.find('"') else { break };
+            let target = &after[..close];
+            rest = &after[close + 1..];
+            if target == "{{ action }}" {
+                // Server-injected action (character_form): both possible
+                // actions must be registered routes.
+                for action in ["/characters", "/characters/{id}"] {
+                    let norm = normalize_target(action);
+                    assert!(
+                        registered.contains(&norm),
+                        "{name}: injected action {action} is not a registered route"
+                    );
+                }
+                continue;
+            }
+            let norm = normalize_target(target);
+            assert!(
+                registered.contains(&norm),
+                "{name}: hx target {target:?} matches no route registered in router()"
+            );
+        }
+    }
 }
