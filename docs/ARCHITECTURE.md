@@ -230,6 +230,29 @@ CREATE TABLE chat_patch_proposals (
     created_at      TEXT NOT NULL,
     decided_at      TEXT
 );
+
+-- M5: the note-write approval gate (spec §4.6) — the same pending/approve
+-- pattern as chat_patch_proposals. A `write_note` tool call, the journal
+-- command, or the sheet mirror only ever creates a `pending` row here;
+-- writing to the SilverBullet space happens exclusively in the approve
+-- route (read-merge-write; never auto-applied). Only the approve/reject
+-- routes mutate status, guarded by `status='pending'` in the UPDATE.
+CREATE TABLE note_proposals (
+    id              INTEGER PRIMARY KEY,
+    user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    conversation_id INTEGER REFERENCES chat_conversations(id) ON DELETE CASCADE,  -- NULL for mirror proposals
+    message_id      INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
+    character_id    INTEGER REFERENCES characters(id) ON DELETE SET NULL,
+    source          TEXT NOT NULL CHECK (source IN ('chat', 'journal', 'mirror')),
+    path            TEXT NOT NULL,              -- validated relative *.md path (CWE-22 jail)
+    base_content    TEXT,                       -- content at proposal time (NULL = page absent)
+    new_content     TEXT NOT NULL,
+    status          TEXT NOT NULL CHECK (status IN ('pending', 'applied', 'rejected', 'failed')),
+    created_at      TEXT NOT NULL,
+    decided_at      TEXT
+);
+CREATE INDEX idx_note_proposals_user ON note_proposals(user_id, status);
+CREATE INDEX idx_note_proposals_conversation ON note_proposals(conversation_id);
 ```
 
 History is searchable (SQL `LIKE` baseline, `/chat/search`; FTS5 over
