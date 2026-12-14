@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/static/style.css">
     <script src="/static/htmx.min.js" defer></script>
     <script src="/static/app.js" defer></script>
+    <script src="/static/chat.js" defer></script>
 </head>
 <body class="dashboard" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
       data-docs-edition="{{ docs_edition_default }}">
@@ -22,7 +23,7 @@
         <button type="button" id="toggle-notes" aria-pressed="false"
                 aria-controls="notes-panel" title="Toggle notes panel (N)">Notes</button>
         <button type="button" id="toggle-chat" aria-pressed="false"
-                aria-controls="chat-panel" title="Toggle chat panel (C)">Chat (M4)</button>
+                aria-controls="chat-panel" title="Toggle AI chat (C)">Chat</button>
         <button type="button" id="logout" hx-post="/logout" hx-swap="none"
                 title="Sign out">Sign out</button>
     </header>
@@ -65,9 +66,11 @@
         </aside>
 
         <section class="pane chat-panel" id="chat-panel" hidden aria-label="AI chat">
-            <div class="placeholder-card">
-                <h2>AI assistant</h2>
-                <p>The rules-aware chat lands in milestone M4.</p>
+            <div id="chat-inner">
+                <div class="placeholder-card">
+                    <h2>AI assistant</h2>
+                    <p>Loading chat…</p>
+                </div>
             </div>
         </section>
     </main>

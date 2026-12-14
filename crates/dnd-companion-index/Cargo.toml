@@ -11,6 +11,10 @@ workspace = true
 
 [dependencies]
 dnd-companion-core = { path = "../dnd-companion-core", version = "0.1.0" }
+# M4: the `RulesSearch` tool-executor port lives in dnd-companion-ai
+# (ADR-006); this crate implements it over the typed query API. Recorded in
+# docs/SESSIONS/M4.md.
+dnd-companion-ai = { path = "../dnd-companion-ai", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -25,3 +29,8 @@ tokio = { workspace = true, features = ["fs"] }
 [dev-dependencies]
 tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# M4: mock LLM server for the embeddings-seam tests (spec §9); recorded
+# in docs/SESSIONS/M4.md.
+wiremock = "0.6"
+futures.workspace = true
+url.workspace = true

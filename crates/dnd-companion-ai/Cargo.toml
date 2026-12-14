@@ -8,3 +8,21 @@ repository.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+dnd-companion-core = { path = "../dnd-companion-core", version = "0.1.0" }
+futures.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tokio-stream = { workspace = true, features = ["time"] }
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+# M4: mock LLM server for the ai crate's tests (spec §9: "tests against a
+# mock LLM server (e.g. wiremock)"). Recorded in docs/SESSIONS/M4.md.
+wiremock = "0.6"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }

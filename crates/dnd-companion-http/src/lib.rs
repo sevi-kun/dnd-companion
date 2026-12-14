@@ -11,11 +11,13 @@
 
 pub mod auth;
 pub mod characters;
+pub mod chat;
 pub mod cookies;
 pub mod form;
 pub mod middleware;
 pub mod routes;
 pub mod sheet_view;
+
 pub mod state;
 pub mod templates;
 pub mod tokens;

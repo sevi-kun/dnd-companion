@@ -7,6 +7,11 @@
 //!   A manual exception is stored in `Sheet::overrides` under that key.
 //! - **Manual fields** (name, notes, speed, hit points, currency, ability
 //!   scores, death saves, species, background, skills) are edited directly.
+//! - **List fields** (M4 AI proposals): `spells.append`/`spells.remove`
+//!   (value `"name|source"`), `features.append`/`features.remove`,
+//!   `classes.append` (value a class entry object), `classes.remove` (value
+//!   the row index), `classes.<i>.level`. All whitelisted, all re-validated
+//!   by `Sheet::validate` after applying.
 //!
 //! `apply_patch` applies one field-level patch to a sheet. The path grammar
 //! is a fixed whitelist — never parsed into arbitrary object access — so an
@@ -163,9 +168,83 @@ pub enum PatchOp {
     Clear,
 }
 
-/// Applies one patch to the sheet. Only whitelisted paths are accepted;
-/// values are validated; the whole sheet is re-validated afterwards.
+/// A structured sheet-change proposal (the `propose_sheet_patch` tool's
+/// payload; ARCHITECTURE §4: core owns the shared `SheetPatch` type).
+///
+/// A proposal is **never applied automatically**: the AI loop validates
+/// it by dry-run against a sheet clone, the app stores it as a pending
+/// proposal, and only an explicit user approval through the CSRF-protected
+/// route applies it (through this same `apply_patch` grammar).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SheetPatch {
+    /// One-line human summary shown in the approval diff UI.
+    pub summary: String,
+    pub patches: Vec<FieldPatch>,
+}
+
+/// Maximum patches in one proposal (CWE-400: bounded model output).
+pub const MAX_PATCHES: usize = 16;
+/// Maximum summary length in chars.
+pub const MAX_PATCH_SUMMARY: usize = 500;
+/// Maximum length of one patch path.
+pub const MAX_PATCH_PATH: usize = 128;
+
+impl SheetPatch {
+    /// Validates the proposal's shape caps (paths, count, summary).
+    pub fn validate_shape(&self) -> Result<(), PatchError> {
+        if self.patches.len() > MAX_PATCHES {
+            return Err(PatchError::OutOfRange {
+                key: "patches".into(),
+                detail: format!("{} patches > {MAX_PATCHES}", self.patches.len()),
+            });
+        }
+        if self.summary.chars().count() > MAX_PATCH_SUMMARY {
+            return Err(PatchError::OutOfRange {
+                key: "summary".into(),
+                detail: format!("summary longer than {MAX_PATCH_SUMMARY} chars"),
+            });
+        }
+        for p in &self.patches {
+            if p.path.chars().count() > MAX_PATCH_PATH {
+                return Err(PatchError::UnknownPath(p.path.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Dry-run: applies every patch in order to a clone of `sheet`, so a
+    /// proposal is only accepted when it would apply cleanly right now.
+    /// The approval path re-applies against the live row (revision-
+    /// checked), so a sheet that moved in between fails there, never
+    /// silently.
+    pub fn dry_run(&self, sheet: &Sheet) -> Result<Sheet, PatchError> {
+        self.validate_shape()?;
+        let mut clone = sheet.clone();
+        for p in &self.patches {
+            apply_patch(&mut clone, p)?;
+        }
+        Ok(clone)
+    }
+}
+
+/// Applies one patch to the sheet, atomically: the patch is applied to a
+/// clone and the clone is re-validated; only then is the sheet replaced, so
+/// a rejected patch never leaves a half-mutated sheet behind. Only
+/// whitelisted paths are accepted; values are validated.
 pub fn apply_patch(sheet: &mut Sheet, patch: &FieldPatch) -> Result<(), PatchError> {
+    let mut clone = sheet.clone();
+    apply_patch_inner(&mut clone, patch)?;
+    clone.validate().map_err(|e| PatchError::OutOfRange {
+        key: patch.path.clone(),
+        detail: e.to_string(),
+    })?;
+    *sheet = clone;
+    Ok(())
+}
+
+/// The whitelist walk (no validation — the wrapper validates the clone).
+fn apply_patch_inner(sheet: &mut Sheet, patch: &FieldPatch) -> Result<(), PatchError> {
     let path = patch.path.as_str();
     // Computed-field overrides go through the overrides map.
     if let Some(key) = OverrideKey::parse(path) {
@@ -196,10 +275,6 @@ pub fn apply_patch(sheet: &mut Sheet, patch: &FieldPatch) -> Result<(), PatchErr
                 sheet.overrides.insert(path.to_string(), value.clone());
             }
         }
-        sheet.validate().map_err(|e| PatchError::OutOfRange {
-            key: path.to_string(),
-            detail: e.to_string(),
-        })?;
         return Ok(());
     }
     // Manual scalar fields.
@@ -258,6 +333,135 @@ pub fn apply_patch(sheet: &mut Sheet, patch: &FieldPatch) -> Result<(), PatchErr
                     });
                 }
             }
+        }
+        // --- List fields (M4: the AI patch-proposal grammar extension) ---
+        // Whitelisted list paths only; values are validated and the whole
+        // sheet is re-validated afterwards (MAX_LIST / MAX_CLASSES / level
+        // ranges / duplicate-class rules all live in `Sheet::validate`).
+        "spells.append" | "features.append" => {
+            let list = if path == "spells.append" {
+                &mut sheet.spells
+            } else {
+                &mut sheet.features
+            };
+            match patch.op {
+                PatchOp::Set => {
+                    let v = patch.value.as_ref().ok_or_else(|| PatchError::WrongType {
+                        key: path.into(),
+                        expected: "\"name|source\"",
+                        got: "missing".into(),
+                    })?;
+                    let s = v.as_str().ok_or_else(|| PatchError::WrongType {
+                        key: path.into(),
+                        expected: "\"name|source\"",
+                        got: v.to_string(),
+                    })?;
+                    let r = RuleRef::parse(s).map_err(|e| PatchError::OutOfRange {
+                        key: path.into(),
+                        detail: e.to_string(),
+                    })?;
+                    if list.contains(&r) {
+                        return Err(PatchError::OutOfRange {
+                            key: path.into(),
+                            detail: format!("{} already present", r.to_key()),
+                        });
+                    }
+                    list.push(r);
+                }
+                PatchOp::Clear => {
+                    return Err(PatchError::WrongType {
+                        key: path.into(),
+                        expected: "op \"set\" with a \"name|source\" value",
+                        got: "clear".into(),
+                    });
+                }
+            }
+        }
+        "spells.remove" | "features.remove" => {
+            let list = if path == "spells.remove" {
+                &mut sheet.spells
+            } else {
+                &mut sheet.features
+            };
+            match patch.op {
+                PatchOp::Set => {
+                    let v = patch.value.as_ref().ok_or_else(|| PatchError::WrongType {
+                        key: path.into(),
+                        expected: "\"name|source\"",
+                        got: "missing".into(),
+                    })?;
+                    let s = v.as_str().ok_or_else(|| PatchError::WrongType {
+                        key: path.into(),
+                        expected: "\"name|source\"",
+                        got: v.to_string(),
+                    })?;
+                    let r = RuleRef::parse(s).map_err(|e| PatchError::OutOfRange {
+                        key: path.into(),
+                        detail: e.to_string(),
+                    })?;
+                    match list.iter().position(|e| *e == r) {
+                        Some(i) => {
+                            list.remove(i);
+                        }
+                        None => {
+                            return Err(PatchError::OutOfRange {
+                                key: path.into(),
+                                detail: format!("{} not present", r.to_key()),
+                            });
+                        }
+                    }
+                }
+                PatchOp::Clear => list.clear(),
+            }
+        }
+        "classes.append" => {
+            let v = patch.value.as_ref().ok_or_else(|| PatchError::WrongType {
+                key: path.into(),
+                expected: "{\"ref\": \"name|source\", \"level\": 1-20, \"subclass\"?: \"name|source\"|null}",
+                got: "missing".into(),
+            })?;
+            if patch.op == PatchOp::Clear {
+                return Err(PatchError::WrongType {
+                    key: path.into(),
+                    expected: "op \"set\" with a class entry object",
+                    got: "clear".into(),
+                });
+            }
+            let entry: crate::sheet::ClassEntry =
+                serde_json::from_value(v.clone()).map_err(|e| PatchError::WrongType {
+                    key: path.into(),
+                    expected: "class entry object",
+                    got: format!("{e}: {v}"),
+                })?;
+            if entry.level == 0 || entry.level > crate::sheet::MAX_LEVEL {
+                return Err(PatchError::OutOfRange {
+                    key: path.into(),
+                    detail: format!("level {} not in 1-{}", entry.level, crate::sheet::MAX_LEVEL),
+                });
+            }
+            sheet.classes.push(entry);
+        }
+        "classes.remove" => {
+            let v = patch.value.as_ref().ok_or_else(|| PatchError::WrongType {
+                key: path.into(),
+                expected: "class index (integer)",
+                got: "missing".into(),
+            })?;
+            let i = v.as_u64().ok_or_else(|| PatchError::WrongType {
+                key: path.into(),
+                expected: "class index (integer)",
+                got: v.to_string(),
+            })? as usize;
+            if patch.op == PatchOp::Clear || i >= sheet.classes.len() {
+                return Err(PatchError::OutOfRange {
+                    key: path.into(),
+                    detail: format!(
+                        "class index {i} out of range ({} rows)",
+                        sheet.classes.len()
+                    ),
+                });
+            }
+            sheet.classes.remove(i);
         }
         "species" | "background" => {
             let target = if path == "species" {
@@ -374,6 +578,45 @@ pub fn apply_patch(sheet: &mut Sheet, patch: &FieldPatch) -> Result<(), PatchErr
                     "failures" => sheet.death_saves.failures = n,
                     _ => return Err(PatchError::UnknownPath(path.into())),
                 }
+            } else if let Some(rest) = path.strip_prefix("classes.") {
+                // classes.<i>.level — the "level up" proposal path.
+                if let Some((idx, tail)) = rest.split_once('.') {
+                    if tail == "level" {
+                        let i: usize = idx
+                            .parse()
+                            .map_err(|_| PatchError::UnknownPath(path.into()))?;
+                        let Some(entry) = sheet.classes.get_mut(i) else {
+                            return Err(PatchError::OutOfRange {
+                                key: path.into(),
+                                detail: format!(
+                                    "class index {i} out of range ({} rows)",
+                                    sheet.classes.len()
+                                ),
+                            });
+                        };
+                        let v = patch.value.as_ref().ok_or_else(|| PatchError::WrongType {
+                            key: path.into(),
+                            expected: "integer 1-20",
+                            got: "missing".into(),
+                        })?;
+                        let n = v.as_u64().ok_or_else(|| PatchError::WrongType {
+                            key: path.into(),
+                            expected: "integer 1-20",
+                            got: v.to_string(),
+                        })?;
+                        if !(1..=crate::sheet::MAX_LEVEL as u64).contains(&n) {
+                            return Err(PatchError::OutOfRange {
+                                key: path.into(),
+                                detail: format!("level {n} not in 1-{}", crate::sheet::MAX_LEVEL),
+                            });
+                        }
+                        entry.level = n as u8;
+                    } else {
+                        return Err(PatchError::UnknownPath(path.into()));
+                    }
+                } else {
+                    return Err(PatchError::UnknownPath(path.into()));
+                }
             } else if let Some(rest) = path.strip_prefix("skills.") {
                 let skill =
                     Skill::parse(rest).ok_or_else(|| PatchError::UnknownPath(path.into()))?;
@@ -411,10 +654,6 @@ pub fn apply_patch(sheet: &mut Sheet, patch: &FieldPatch) -> Result<(), PatchErr
             }
         }
     }
-    sheet.validate().map_err(|e| PatchError::OutOfRange {
-        key: path.to_string(),
-        detail: e.to_string(),
-    })?;
     Ok(())
 }
 
@@ -555,6 +794,43 @@ mod tests {
         assert!(apply_patch(&mut sheet, &bad).is_err());
     }
 
+    /// #56: apply_patch is atomic — a rejected patch leaves the sheet
+    /// byte-identical (no half-mutated state).
+    #[test]
+    fn failed_apply_patch_leaves_sheet_byte_identical() {
+        let mut sheet = Sheet::empty(Ruleset::V2024, "T");
+        // Give the sheet some non-default state to compare against.
+        apply_patch(
+            &mut sheet,
+            &FieldPatch {
+                path: "hit_points.max".into(),
+                op: PatchOp::Set,
+                value: Some(Value::from(20)),
+            },
+        )
+        .unwrap();
+        let before = serde_json::to_string(&sheet).unwrap();
+        // A patch that fails validation mid-way (out-of-range score).
+        let bad = FieldPatch {
+            path: "abilities.str.score".into(),
+            op: PatchOp::Set,
+            value: Some(Value::from(99)),
+        };
+        assert!(apply_patch(&mut sheet, &bad).is_err());
+        // A patch with an unknown path.
+        let bad2 = FieldPatch {
+            path: "overrides".into(),
+            op: PatchOp::Set,
+            value: Some(Value::from(1)),
+        };
+        assert!(apply_patch(&mut sheet, &bad2).is_err());
+        let after = serde_json::to_string(&sheet).unwrap();
+        assert_eq!(
+            before, after,
+            "failed apply_patch must not mutate the sheet"
+        );
+    }
+
     #[test]
     fn apply_patch_edits_manual_fields() {
         let mut sheet = Sheet::empty(Ruleset::V2014, "T");
@@ -611,6 +887,110 @@ mod tests {
             sheet.skills.get(&Skill::Stealth),
             Some(&crate::sheet::Proficiency::Expertise)
         );
+    }
+
+    #[test]
+    fn apply_patch_list_paths() {
+        let mut sheet = Sheet::empty(Ruleset::V2024, "T");
+        let set = |path: &str, value: Value| FieldPatch {
+            path: path.into(),
+            op: PatchOp::Set,
+            value: Some(value),
+        };
+        // spells append/remove
+        apply_patch(
+            &mut sheet,
+            &set("spells.append", Value::from("fireball|phb")),
+        )
+        .unwrap();
+        assert_eq!(sheet.spells.len(), 1);
+        assert!(
+            apply_patch(
+                &mut sheet,
+                &set("spells.append", Value::from("fireball|phb"))
+            )
+            .is_err()
+        );
+        apply_patch(
+            &mut sheet,
+            &set("spells.remove", Value::from("fireball|phb")),
+        )
+        .unwrap();
+        assert!(sheet.spells.is_empty());
+        assert!(
+            apply_patch(
+                &mut sheet,
+                &set("spells.remove", Value::from("fireball|phb"))
+            )
+            .is_err()
+        );
+        // features append
+        apply_patch(
+            &mut sheet,
+            &set("features.append", Value::from("sneak attack|phb")),
+        )
+        .unwrap();
+        assert_eq!(sheet.features.len(), 1);
+        // classes append + level + remove
+        apply_patch(
+            &mut sheet,
+            &set(
+                "classes.append",
+                serde_json::json!({"ref": "wizard|phb", "level": 3}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(sheet.classes.len(), 1);
+        apply_patch(&mut sheet, &set("classes.0.level", Value::from(5))).unwrap();
+        assert_eq!(sheet.classes[0].level, 5);
+        assert!(apply_patch(&mut sheet, &set("classes.0.level", Value::from(0))).is_err());
+        assert!(apply_patch(&mut sheet, &set("classes.9.level", Value::from(5))).is_err());
+        assert!(
+            apply_patch(
+                &mut sheet,
+                &set(
+                    "classes.append",
+                    serde_json::json!({"ref": "wizard|phb", "level": 1})
+                )
+            )
+            .is_err()
+        );
+        apply_patch(&mut sheet, &set("classes.remove", Value::from(0))).unwrap();
+        assert!(sheet.classes.is_empty());
+        // bad ref value rejected
+        assert!(apply_patch(&mut sheet, &set("spells.append", Value::from("no-pipe"))).is_err());
+    }
+
+    #[test]
+    fn sheet_patch_dry_run_applies_in_order() {
+        let sheet = Sheet::empty(Ruleset::V2024, "T");
+        let patch = SheetPatch {
+            summary: "level up".into(),
+            patches: vec![
+                FieldPatch {
+                    path: "classes.append".into(),
+                    op: PatchOp::Set,
+                    value: Some(serde_json::json!({"ref": "wizard|phb", "level": 4})),
+                },
+                FieldPatch {
+                    path: "classes.0.level".into(),
+                    op: PatchOp::Set,
+                    value: Some(Value::from(5)),
+                },
+            ],
+        };
+        let out = patch.dry_run(&sheet).unwrap();
+        assert_eq!(out.classes[0].level, 5);
+        // A failing second patch rejects the whole proposal.
+        let bad = SheetPatch {
+            summary: "bad".into(),
+            patches: vec![FieldPatch {
+                path: "classes.0.level".into(),
+                op: PatchOp::Set,
+                value: Some(Value::from(5)),
+            }],
+        };
+        assert!(bad.dry_run(&sheet).is_err());
     }
 
     #[test]
