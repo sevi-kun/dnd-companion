@@ -464,21 +464,28 @@ async fn execute_tool(
     }
 }
 
-/// Validates a note path the model sent: `^[A-Za-z0-9._/-]{1,128}\.md$`,
-/// no `..` segment (CWE-22 — note paths must stay inside the space).
+/// Validates a note path the model sent: relative `*.md` path of
+/// `[A-Za-z0-9._/-]` chars, no leading `/`, no empty segment, no `..`
+/// segment (CWE-22 — note paths must stay inside the space; review #54).
 fn validate_note_path(path: &str) -> Result<String, String> {
+    // Relative path only: no leading '/', no empty segment ('//' or a
+    // trailing '/'), no '..' segment — the M5 silverbullet-mcp client will
+    // prefix the space root onto this, so it must stay inside the space
+    // (CWE-22, review #54).
+    let segments: Vec<&str> = path.split('/').collect();
     let ok = !path.is_empty()
         && path.len() <= 129
         && path.ends_with(".md")
+        && !path.starts_with('/')
         && path
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
-        && !path.split('/').any(|seg| seg == "..");
+        && segments.iter().all(|seg| !seg.is_empty() && *seg != "..");
     if ok {
         Ok(path.to_string())
     } else {
         Err(format!(
-            "path must match ^[A-Za-z0-9._/-]{{1,128}}\\.md$ with no '..' segment (got {path:?})"
+            "path must be a relative .md path of [A-Za-z0-9._-] segments (1-128 chars, no leading '/', no empty segment, no '..') — got {path:?}"
         ))
     }
 }
@@ -1042,6 +1049,13 @@ mod tests {
         assert!(validate_note_path("no-ext").is_err());
         assert!(validate_note_path("evil<script>.md").is_err());
         assert!(validate_note_path(&format!("{}.md", "x".repeat(200))).is_err());
+        // #54: absolute-looking paths and empty segments are rejected.
+        assert!(validate_note_path("/etc/passwd.md").is_err());
+        assert!(validate_note_path("//host/x.md").is_err());
+        assert!(validate_note_path("a//b.md").is_err());
+        assert!(validate_note_path("a.md/").is_err());
+        assert!(validate_note_path("a/b.md").is_ok());
+        assert!(validate_note_path("a-b_c.d/e.md").is_ok());
     }
 
     #[test]
