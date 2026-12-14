@@ -156,8 +156,23 @@ fn display_text(tag: &str, content: &str, depth: usize) -> String {
             .copied()
             .unwrap_or(first)
             .to_string(),
-        // Attack tags: full names, "mw,rw" → "Melee or Ranged Weapon Attack".
+        // Attack tags: full names, "mw,rw" → "Melee or Ranged Weapon Attack:".
         "atk" | "atkr" => attack_to_full(content).unwrap_or_else(|| first.to_string()),
+        // {@recharge 5} → "(Recharge 5–6)" (site: _TagDiceFlavor
+        // "recharge" — en dash, no suffix at 6, "?" for non-numeric).
+        "recharge" => {
+            let roll = segments.first().copied().unwrap_or("");
+            let n = if roll.is_empty() {
+                Some(6)
+            } else {
+                roll.parse::<i64>().ok()
+            };
+            match n {
+                Some(n) if n < 6 => format!("(Recharge {n}\u{2013}6)"),
+                Some(n) => format!("(Recharge {n})"),
+                None => "(Recharge ?)".to_string(),
+            }
+        }
         // Standalone tags with fixed display forms.
         "h" if content.is_empty() => "Hit: ".to_string(),
         "miss" if content.is_empty() => "Miss: ".to_string(),

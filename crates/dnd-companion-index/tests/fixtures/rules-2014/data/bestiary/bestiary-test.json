@@ -25,7 +25,7 @@
 					]
 				},
 				{
-					"name": "Howling Gust (Recharge 5-6)",
+					"name": "Howling Gust {@recharge 5}",
 					"entries": [
 						"Each creature within 15 feet must succeed on a {@dc 12} Strength saving throw or be pushed 10 feet away."
 					]

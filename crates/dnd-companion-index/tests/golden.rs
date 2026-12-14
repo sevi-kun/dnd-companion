@@ -492,3 +492,25 @@ fn nested_pipe_bearing_tags_survive_extraction_unmangled() {
     ), "got: {}", bg.plain_text);
     assert!(!bg.plain_text.contains("{@"));
 }
+
+// --- Fix pass #39: entry-name headings are stripped, not stored raw -----
+
+#[test]
+fn tagged_entry_names_render_to_their_display_form() {
+    // Real-data shape: 5e.tools action names carry {@recharge …}; the
+    // heading must be stripped like the prose (review finding #39 —
+    // pre-fix stored "Fire Breath {@recharge 5}" verbatim). The site's
+    // stripped form is "(Recharge 5–6)" with an en dash.
+    let doc = read_fixture("rules-2014/data/bestiary/bestiary-test.json");
+    let mut out = Vec::new();
+    entity::extract_entities(&doc, Ruleset::V2014, &mut out);
+    let hound = out.iter().find(|e| e.name == "Aether Hound").unwrap();
+    assert!(
+        hound
+            .plain_text
+            .contains("Howling Gust (Recharge 5\u{2013}6)"),
+        "got: {}",
+        hound.plain_text
+    );
+    assert!(!hound.plain_text.contains("{@"));
+}
