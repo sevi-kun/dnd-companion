@@ -54,8 +54,11 @@ pub enum WritePrecondition {
     CreateOnly,
     /// `If-Match: <revision>` — the page must still be at this revision.
     MatchRevision(String),
-    /// No precondition (only for pages the space owner opted to replace;
-    /// never used by the approval route).
+    /// No precondition. The approval route uses this only as a fallback
+    /// when the server reports no revision token: the re-read immediately
+    /// before the write already confirmed the page still matches the
+    /// proposal's base, so the unprotected window is the single round-trip
+    /// (SilverBullet 3 always sends revisions, making this path cold).
     Unconditional,
 }
 

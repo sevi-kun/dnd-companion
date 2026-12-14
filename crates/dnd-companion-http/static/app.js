@@ -457,7 +457,11 @@
     // Flush the queue for a character: POST the patches with the base
     // revision of the oldest entry; on 409 rebase onto the server revision
     // (field-level last-write-wins — the full conflict UI is M5).
-    function flushQueue(characterId) {
+    // `attempt` caps the rebase loop: a pathological concurrent writer
+    // must not turn it into unbounded recursion (the queue simply stays
+    // and is retried on the next online event).
+    function flushQueue(characterId, attempt) {
+        attempt = attempt || 0;
         return dbGetAll("queue").then((entries) => {
             const mine = entries.filter((e) => e.characterId === characterId);
             if (!mine.length) return Promise.resolve();
@@ -476,6 +480,7 @@
                 body: JSON.stringify({ base_revision: baseRevision, patches }),
             }).then((resp) => {
                 if (resp.status === 409) {
+                    if (attempt >= 2) return Promise.resolve(); // leave queued; next online event retries
                     return resp.json().then((conflict) => {
                         // Rebase: server revision wins as the new base; retry once.
                         return dbPut("sheet", {
@@ -488,7 +493,7 @@
                             return Promise.all(retry.map((e) => dbPut("queue", e))).then(() => {
                                 const info = paneInfo();
                                 if (info) info.revision = conflict.revision;
-                                return flushQueue(characterId);
+                                return flushQueue(characterId, attempt + 1);
                             });
                         });
                     });

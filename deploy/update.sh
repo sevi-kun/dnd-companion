@@ -99,7 +99,9 @@ fi
 
 if [ "$HAS_UNITS" = "1" ]; then
     systemctl --user stop dnd-companion.service
-    for unit in silverbullet-mcp silverbullet 5etools-2024 5etools-2014; do
+    # Restart dependencies first (bottom-up): docs, SilverBullet, then
+    # silverbullet-mcp (it reconnects to SilverBullet), then the app.
+    for unit in 5etools-2014 5etools-2024 silverbullet silverbullet-mcp; do
         systemctl --user restart "$unit.service"
     done
     systemctl --user start dnd-companion.service
