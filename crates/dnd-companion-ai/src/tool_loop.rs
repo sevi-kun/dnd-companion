@@ -493,7 +493,7 @@ fn validate_note_path(path: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{ModelCapabilities, StreamEvent};
+    use crate::client::{ChatRole, ModelCapabilities, StreamEvent};
     use crate::ports::{NoteHit, RetrievedChunk};
     use crate::tools::tool_defs;
     use dnd_companion_core::Ruleset;
@@ -1004,6 +1004,77 @@ mod tests {
         };
         let res = run_chat(&client, &exec, &ctx(None, true), "hi", &mut |_| {}).await;
         assert!(matches!(res, Err(LlmError::Unreachable(_))));
+    }
+
+    /// #56: a tool result larger than MAX_TOOL_RESULT_CHARS is truncated
+    /// before being fed back to the model (CWE-400 size cap pin).
+    #[tokio::test]
+    async fn tool_result_is_truncated_to_max_chars() {
+        let client = MockLlm::new(vec![
+            // consumed last: final answer
+            Ok(vec![
+                StreamEvent::Delta("done".into()),
+                StreamEvent::Done {
+                    finish_reason: "stop".into(),
+                },
+            ]),
+            // consumed first: a search_rules tool call
+            Ok(vec![
+                StreamEvent::ToolCalls(vec![ToolCall {
+                    id: "call-0".into(),
+                    name: "search_rules".into(),
+                    arguments: serde_json::json!({"query": "fireball"}),
+                }]),
+                StreamEvent::Done {
+                    finish_reason: "tool_calls".into(),
+                },
+            ]),
+        ]);
+        // 4 chunks x ~1500-char excerpt (the per-chunk cap) exceed the 4000-char
+        // result cap, so the outer MAX_TOOL_RESULT_CHARS truncation must fire.
+        let chunks: Vec<RetrievedChunk> = (0..4)
+            .map(|i| RetrievedChunk {
+                ruleset: Ruleset::V2024,
+                entity_type: "spell".into(),
+                name: format!("Fireball{i}"),
+                source: "PHB".into(),
+                page_ref: "spells.html".into(),
+                hash_path: format!("spells.html#fireball{i}_phb"),
+                excerpt: "x".repeat(10_000),
+            })
+            .collect();
+        let rules = MockRules {
+            chunks,
+            resolved: vec![],
+        };
+        let exec = ToolExecutors {
+            rules: &rules,
+            notes: &MockNotes,
+        };
+        let outcome = run_chat(&client, &exec, &ctx(None, true), "hi", &mut |_| {})
+            .await
+            .unwrap();
+        assert!(outcome.tool_records[0].ok);
+        // The second LLM request carries the tool-result message.
+        let calls = client.calls.lock().unwrap();
+        let tool_msgs: Vec<&String> = calls[1]
+            .messages
+            .iter()
+            .filter(|m| m.role == ChatRole::Tool)
+            .map(|m| &m.content)
+            .collect();
+        assert_eq!(tool_msgs.len(), 1, "one tool-result message");
+        let content = tool_msgs[0];
+        assert!(
+            content.chars().count() <= MAX_TOOL_RESULT_CHARS + 1,
+            "tool result capped at MAX_TOOL_RESULT_CHARS (+ ellipsis), got {}",
+            content.chars().count()
+        );
+        assert!(content.ends_with('…'), "truncated with ellipsis");
+        assert!(
+            !content.contains(&"x".repeat(9_000)),
+            "the raw 10k-char excerpt must not reach the model"
+        );
     }
 
     #[tokio::test]
