@@ -339,18 +339,6 @@ impl NotesAccess for StubNotes {
             })
         })
     }
-    fn write_note(
-        &self,
-        _p: &str,
-        _c: &str,
-    ) -> dnd_companion_ai::BoxFuture<'_, Result<(), ToolError>> {
-        Box::pin(async {
-            Err(ToolError::Unavailable {
-                tool: "write_note".into(),
-                reason: "available from M5".into(),
-            })
-        })
-    }
 }
 
 struct StubRules;
@@ -464,6 +452,7 @@ async fn full_tool_loop_over_wire_cites_resolved_hit() {
             LoopEvent::ToolStart { name } => events.push(format!("start:{name}")),
             LoopEvent::ToolEnd { name, ok, .. } => events.push(format!("end:{name}:{ok}")),
             LoopEvent::Proposal(_) => events.push("proposal".into()),
+            LoopEvent::NoteProposal(p) => events.push(format!("noteproposal:{}", p.path)),
             LoopEvent::Done => events.push("done".into()),
         })
         .await

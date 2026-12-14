@@ -188,9 +188,6 @@ impl NotesAccess for NoNotes {
             })
         })
     }
-    fn write_note(&self, _path: &str, _content: &str) -> BoxFuture<'_, Result<(), ToolError>> {
-        Box::pin(async { Ok(()) })
-    }
 }
 
 struct Inner {

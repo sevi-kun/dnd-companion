@@ -488,6 +488,13 @@ name = "dnd-companion-notes"
 version = "0.1.0"
 dependencies = [
  "dnd-companion-ai",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

@@ -10,7 +10,17 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-# M4: the AI tool loop's `NotesAccess` port lives in dnd-companion-ai
-# (ADR-006); this crate implements it (stub until M5 wires
-# silverbullet-mcp). Recorded in docs/SESSIONS/M4.md.
+# The AI tool loop's `NotesAccess` port lives in dnd-companion-ai (ADR-006);
+# this crate implements it over silverbullet-mcp (M5). Recorded in
+# docs/SESSIONS/M4.md.
 dnd-companion-ai = { path = "../dnd-companion-ai", version = "0.1.0" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+# Tests run the REST + MCP clients against a wiremock server (spec §9).
+wiremock = "0.6"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

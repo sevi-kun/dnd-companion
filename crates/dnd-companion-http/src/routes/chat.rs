@@ -523,15 +523,22 @@ pub async fn send_message(
         let client: &dyn dnd_companion_ai::LlmClient = &*client;
         let tx2 = tx.clone();
         let mut sink = move |ev: LoopEvent| {
-            // The loop's own Done/Proposal are not forwarded: the route below
-            // emits the single authoritative `done` (with messageId/citations)
-            // and one `proposal` event per persisted proposal row (with its
-            // id), so the client never sees a proposal twice (review #52).
-            if matches!(ev, LoopEvent::Done | LoopEvent::Proposal(_)) {
+            // The loop's own Done/Proposal/NoteProposal echoes are not
+            // forwarded: the route below emits the single authoritative
+            // `done` (with messageId/citations), one `proposal` event per
+            // persisted sheet-patch row, and one `noteproposal` event per
+            // persisted note-write row (each with its id), so the client
+            // never sees a proposal twice (review #52 pattern).
+            if matches!(
+                ev,
+                LoopEvent::Done | LoopEvent::Proposal(_) | LoopEvent::NoteProposal(_)
+            ) {
                 return;
             }
             let event = match ev {
-                LoopEvent::Done | LoopEvent::Proposal(_) => unreachable!("handled above"),
+                LoopEvent::Done | LoopEvent::Proposal(_) | LoopEvent::NoteProposal(_) => {
+                    unreachable!("handled above")
+                }
                 LoopEvent::Delta(d) => sse_event("delta", &json!({"text": d})),
                 LoopEvent::ToolStart { name } => {
                     sse_event("tool", &json!({"name": name, "phase": "start"}))
