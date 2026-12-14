@@ -61,9 +61,7 @@ impl MockLlm {
 impl LlmClient for MockLlm {
     fn capabilities(&self) -> BoxFuture<'static, Result<ModelCapabilities, LlmError>> {
         let scripted = self.caps.lock().unwrap().pop();
-        Box::pin(async move {
-            scripted.unwrap_or_else(|| Ok(ModelCapabilities { tools: true }))
-        })
+        Box::pin(async move { scripted.unwrap_or_else(|| Ok(ModelCapabilities { tools: true })) })
     }
     fn chat_stream(&self, req: ChatRequest) -> BoxStream<'static, Result<StreamEvent, LlmError>> {
         self.requests.lock().unwrap().push(req);
@@ -540,7 +538,9 @@ async fn status_reprobe_recovers_when_endpoint_returns() {
 /// question without an answer.
 #[tokio::test]
 async fn send_rolls_back_user_message_on_hard_llm_failure() {
-    let client = MockLlm::new(vec![Err(LlmError::Unreachable("connection refused".into()))]);
+    let client = MockLlm::new(vec![Err(LlmError::Unreachable(
+        "connection refused".into(),
+    ))]);
     let app = test_app(ai_mock(client, true)).await;
     let s = owner_session(&app).await;
     let conv = new_conversation(&app, &s, None).await;

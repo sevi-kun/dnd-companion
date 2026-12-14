@@ -73,7 +73,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,128}\\.md$" }
+                    "path": { "type": "string", "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._/-]{1,128}\\.md$" }
                 },
                 "required": ["path"]
             }),
@@ -87,7 +87,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,128}\\.md$" },
+                    "path": { "type": "string", "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._/-]{1,128}\\.md$" },
                     "content": { "type": "string", "description": "Markdown content (max 16384 chars)" }
                 },
                 "required": ["path", "content"]
