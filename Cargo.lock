@@ -461,6 +461,7 @@ dependencies = [
  "tower",
  "tracing",
  "url",
+ "wiremock",
 ]
 
 [[package]]
