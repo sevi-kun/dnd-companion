@@ -68,6 +68,9 @@ Details worth knowing:
   Experiments go in the untracked `deploy/compose.local.yaml`
   (`-f deploy/compose.yaml -f deploy/compose.local.yaml`), which is
   gitignored precisely because it contains private host paths.
+  `deploy/update.sh` merges the override automatically when the file
+  exists, so an override-enabled stack (e.g. a homebrew mount) survives
+  updates instead of failing the re-index step.
 - **Distrobox path visibility.** Podman executes on the *host*; a path
   created inside the distrobox is container-local and invisible to it.
   Only host-visible paths work for bind mounts — which is why the local
