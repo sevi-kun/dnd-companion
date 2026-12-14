@@ -188,7 +188,8 @@ async fn unauthenticated_routes_redirect_or_401() {
     let (status, _, body) = send(&app, "GET", "/healthz", &[]).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"status\":\"ok\""));
-    for path in ["/static/style.css", "/sw.js", "/login"] {
+    // #64 pin: chat.js must be served (it was missing from ASSETS → 404).
+    for path in ["/static/style.css", "/static/chat.js", "/sw.js", "/login"] {
         let (status, _, _) = send(&app, "GET", path, &[]).await;
         assert_eq!(status, StatusCode::OK, "public path {path}");
     }
