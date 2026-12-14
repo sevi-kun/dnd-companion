@@ -16,8 +16,8 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode};
 use dnd_companion_ai::client::{
-    BoxFuture, BoxStream, ChatRequest, LlmClient, LlmError, ModelCapabilities, StreamEvent,
-    ToolCall,
+    BoxFuture, BoxStream, ChatRequest, ChatRole, LlmClient, LlmError, ModelCapabilities,
+    StreamEvent, ToolCall,
 };
 use dnd_companion_ai::ports::{NotesAccess, RulesSearch};
 use dnd_companion_core::{Ruleset, Sheet};
@@ -814,6 +814,25 @@ async fn end_to_end_chat_with_citation_and_approved_patch() {
         "no-dice rule in system prompt"
     );
     assert!(reqs[0].tools.len() == 5, "fixed tool set sent");
+
+    // #49 regression pin: the just-sent user message appears exactly once
+    // per captured LLM request (the history must exclude the persisted row —
+    // otherwise the model sees the turn twice).
+    const SENT: &str = "what does testbolt do, and add it to my sheet?";
+    for (i, req) in reqs.iter().enumerate() {
+        let user_turns: Vec<&String> = req
+            .messages
+            .iter()
+            .filter(|m| m.role == ChatRole::User && m.content == SENT)
+            .map(|m| &m.content)
+            .collect();
+        assert_eq!(
+            user_turns.len(),
+            1,
+            "request {i}: user message must appear exactly once, got {}",
+            user_turns.len()
+        );
+    }
 }
 
 #[tokio::test]
