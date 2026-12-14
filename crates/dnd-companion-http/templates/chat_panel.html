@@ -12,9 +12,7 @@
     <button type="button" id="chat-new" title="New conversation">+ New</button>
     {% if active_conversation_id > 0 %}
     <button type="button" id="chat-journal" class="no-print"
-            hx-post="/chat/conversations/{{ active_conversation_id }}/journal"
-            hx-target="#chat-pending-notes" hx-swap="beforeend"
-            title="Write/append a session digest to the campaign journal (a note-write proposal you approve)">
+            title="Write/append a session digest to the campaign journal (a note-write proposal you approve) — or type /journal">
             Journal this session</button>
     {% endif %}
     <input type="search" id="chat-search" placeholder="Search chat history…" maxlength="128" autocomplete="off">
@@ -39,7 +37,7 @@
 <form id="chat-form" class="chat-form" autocomplete="off">
     <label class="visually-hidden" for="chat-input">Message the assistant</label>
     <input id="chat-input" type="text" maxlength="4000" required
-           placeholder="Ask about the rules or your sheet… (citations open the docs panel)">
+           placeholder="Ask about the rules or your sheet… /help for commands (citations open the docs panel)">
     <button type="submit" id="chat-send">Send</button>
 </form>
 <div id="chat-search-results" class="chat-search-results" hidden></div>
