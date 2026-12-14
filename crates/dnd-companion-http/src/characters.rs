@@ -47,20 +47,27 @@ impl CharacterRow {
     }
 }
 
-fn row_to_character(row: &sqlx::sqlite::SqliteRow) -> CharacterRow {
+/// Maps a row to a CharacterRow. Fallible: a corrupt `ruleset` value (the
+/// immutable per-character field) is a data-integrity error, never a silently
+/// re-labeled character — mirroring `CharacterRow::sheet()` (review #34).
+fn row_to_character(row: &sqlx::sqlite::SqliteRow) -> anyhow::Result<CharacterRow> {
     let ruleset_str: String = row.get("ruleset");
-    CharacterRow {
-        id: row.get("id"),
+    let id: i64 = row.get("id");
+    let ruleset = Ruleset::parse(&ruleset_str).ok_or_else(|| {
+        anyhow::anyhow!("stored ruleset of character {id} is invalid: {ruleset_str:?}")
+    })?;
+    Ok(CharacterRow {
+        id,
         user_id: row.get("user_id"),
         name: row.get("name"),
-        ruleset: Ruleset::parse(&ruleset_str).unwrap_or(Ruleset::V2024),
+        ruleset,
         schema_version: row.get("schema_version"),
         sheet_json: row.get("sheet_json"),
         revision: row.get("revision"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
         archived_at: row.get("archived_at"),
-    }
+    })
 }
 
 /// All non-archived characters of a user, most recently updated first.
@@ -77,7 +84,7 @@ pub async fn list_characters(
     .bind(user_id)
     .fetch_all(pool)
     .await?;
-    Ok(rows.iter().map(row_to_character).collect())
+    rows.iter().map(row_to_character).collect()
 }
 
 /// One character, strictly scoped by user (404 semantics for other
@@ -96,7 +103,7 @@ pub async fn get_character(
     .bind(user_id)
     .fetch_optional(pool)
     .await?;
-    Ok(row.as_ref().map(row_to_character))
+    row.as_ref().map(row_to_character).transpose()
 }
 
 /// Inserts a new character (revision 1) with its canonical sheet JSON.

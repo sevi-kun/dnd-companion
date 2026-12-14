@@ -840,3 +840,50 @@ async fn sync_conflict_arm_returns_fresh_revision_greater_than_base() {
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(v["revision"].as_i64().unwrap() > 1);
 }
+
+#[tokio::test]
+async fn corrupt_ruleset_row_surfaces_as_500_not_relabeled() {
+    let app = test_app().await;
+    auth::create_user(&app.pool, "meridia", STRONG_PASSWORD, "owner")
+        .await
+        .unwrap();
+    let (cookie, csrf) = login(&app, "meridia").await;
+    let id = create_character(&app, &cookie, &csrf, "Corrupt", "2024").await;
+
+    // Simulate a corrupt row (manual DB edit / partial restore): bypass the
+    // CHECK constraint and write an invalid ruleset value.
+    let mut conn = app.pool.acquire().await.unwrap();
+    sqlx::query("PRAGMA ignore_check_constraints=ON")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE characters SET ruleset = '1999' WHERE id = ?")
+        .bind(id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA ignore_check_constraints=OFF")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    drop(conn);
+
+    // Reading it must fail loudly (500), never silently treat it as 2024.
+    let (status, _, body) = get(
+        &app,
+        &format!("/characters/{id}/sheet.json"),
+        &[("cookie", &cookie)],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "corrupt ruleset must error, got body: {body}"
+    );
+    let (status, _, _) = get(&app, "/", &[("cookie", &cookie)]).await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "dashboard list must error too"
+    );
+}
