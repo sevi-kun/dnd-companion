@@ -87,6 +87,40 @@ async fn chat_stream_parses_ndjson_deltas_tool_calls_and_done() {
     assert_eq!(sent["messages"][0]["content"], "hi");
 }
 
+/// #53: tool calls split across two NDJSON chunks must get unique,
+/// stream-wide ids (previously both chunks enumerated from 0 → "call-0"
+/// twice, and the loop would feed duplicate tool_call_id values back).
+#[tokio::test]
+async fn tool_call_ids_are_unique_across_chunks() {
+    let server = MockServer::start().await;
+    let body = ndjson(&[
+        r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"search_rules","arguments":{"query":"a"}}}]},"done":false}"#,
+        r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"search_rules","arguments":{"query":"b"}}}]},"done":false}"#,
+        r#"{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}"#,
+    ]);
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+
+    let client = client_for(&server, Duration::from_secs(5));
+    let req = ChatRequest {
+        messages: vec![ChatMessage::user("hi")],
+        tools: vec![],
+    };
+    let events: Vec<StreamEvent> = client.chat_stream(req).map(|r| r.unwrap()).collect().await;
+    let mut ids = Vec::new();
+    for ev in &events {
+        if let StreamEvent::ToolCalls(calls) = ev {
+            ids.extend(calls.iter().map(|c| c.id.clone()));
+        }
+    }
+    assert_eq!(ids, vec!["call-0".to_string(), "call-1".to_string()]);
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "tool-call ids must be unique");
+}
+
 #[tokio::test]
 async fn chat_stream_sends_tool_definitions_in_ollama_shape() {
     let server = MockServer::start().await;
