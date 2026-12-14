@@ -786,3 +786,57 @@ async fn markdown_export_renders() {
     // the markdown always lists carrying capacity)
     assert!(body.contains("Carrying capacity: 150 lb"));
 }
+
+#[tokio::test]
+async fn sync_conflict_arm_returns_fresh_revision_greater_than_base() {
+    let app = test_app().await;
+    auth::create_user(&app.pool, "meridia", STRONG_PASSWORD, "owner")
+        .await
+        .unwrap();
+    let (cookie, csrf) = login(&app, "meridia").await;
+    let id = create_character(&app, &cookie, &csrf, "RaceMe", "2024").await;
+
+    // Two concurrent syncs with the same base revision: one wins the atomic
+    // update, the other hits the Conflict arm. Both 409 paths must answer
+    // with a revision strictly greater than the requested base.
+    let body_a =
+        r#"{"base_revision":1,"patches":[{"path":"hit_points.current","op":"set","value":11}]}"#;
+    let body_b =
+        r#"{"base_revision":1,"patches":[{"path":"hit_points.current","op":"set","value":12}]}"#;
+    let uri = format!("/characters/{id}/sync");
+    let (ra, rb) = tokio::join!(
+        post_json(&app, &uri, &cookie, &csrf, body_a),
+        post_json(&app, &uri, &cookie, &csrf, body_b),
+    );
+    let statuses = [ra.0, rb.0];
+    assert!(
+        statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::CONFLICT),
+        "one sync wins, one conflicts: {statuses:?}"
+    );
+    for (status, _, body) in [ra, rb] {
+        if status == StatusCode::CONFLICT {
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let rev = v["revision"].as_i64().unwrap();
+            assert!(
+                rev > 1,
+                "conflict response revision {rev} must exceed the requested base 1"
+            );
+            assert!(
+                v["sheet"].is_object(),
+                "conflict response carries the current sheet"
+            );
+        }
+    }
+    // The winner's revision is now 2; a stale base-1 sync 409s with revision 2 > 1.
+    let (status, _, body) = post_json(
+        &app,
+        &format!("/characters/{id}/sync"),
+        &cookie,
+        &csrf,
+        r#"{"base_revision":1,"patches":[]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(v["revision"].as_i64().unwrap() > 1);
+}

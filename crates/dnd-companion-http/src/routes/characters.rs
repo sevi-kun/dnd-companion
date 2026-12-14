@@ -1199,9 +1199,13 @@ pub async fn sync(
         }
         Ok(characters::UpdateOutcome::NotFound) => not_found(),
         Ok(characters::UpdateOutcome::Conflict) => {
-            // Lost the race: answer 409 with the current sheet so the client
-            // can rebase (ADR-005).
-            let sheet = row
+            // Lost the race between our load and the atomic UPDATE: re-read
+            // the row and answer with the FRESH revision + current sheet so
+            // the client rebases against real data (mirrors override_).
+            let Some(fresh) = load_owned(&state, user.user_id, id).await.ok().flatten() else {
+                return not_found();
+            };
+            let sheet = fresh
                 .sheet()
                 .ok()
                 .as_ref()
@@ -1210,7 +1214,7 @@ pub async fn sync(
             (
                 StatusCode::CONFLICT,
                 Json(SyncConflict {
-                    revision: row.revision,
+                    revision: fresh.revision,
                     sheet,
                 }),
             )
