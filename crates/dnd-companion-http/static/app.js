@@ -289,14 +289,15 @@
         }).catch(() => { /* queue is best-effort */ });
     }
 
-    // Extract a patch from a submitted form element.
-    function patchFromForm(form) {
+    // Extract a patch from a submitted form element. The request path (from
+    // htmx's requestConfig) is authoritative — override forms carry only
+    // hx-post, no action attribute (review finding #29).
+    function patchFromForm(form, path) {
         const data = new FormData(form);
-        const action = form.getAttribute("action") || "";
-        const m = action.match(/^\/characters\/(\d+)(\/override)?$/);
+        const m = path.match(/^\/characters\/(\d+)(\/override)?$/);
         if (!m) return null;
         const characterId = Number(m[1]);
-        if (action.endsWith("/override")) {
+        if (m[2] === "/override") {
             return {
                 characterId,
                 patch: {
@@ -394,7 +395,7 @@
             const path = new URL(detail.requestConfig.path, location.origin).pathname;
             if (!path.startsWith("/characters/")) return;
             if (navigator.onLine) return;
-            const parsed = patchFromForm(form);
+            const parsed = patchFromForm(form, path);
             if (!parsed) return;
             event.preventDefault();
             queuePatch(info.characterId, info.revision, parsed.patch);
