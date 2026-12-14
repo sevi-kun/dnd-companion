@@ -230,7 +230,7 @@ async fn reindex_is_idempotent_and_records_fingerprints() {
     let (pool, _dir) = test_pool().await;
     let providers = fixture_providers();
 
-    let report = reindex(&pool, &providers).await.unwrap();
+    let report = reindex(&pool, &providers, false).await.unwrap();
     assert_eq!(report.rulesets.len(), 2);
     for r in &report.rulesets {
         assert!(!r.unchanged, "first run must build: {r:?}");
@@ -247,7 +247,7 @@ async fn reindex_is_idempotent_and_records_fingerprints() {
     assert_eq!(r2014.skipped_entities, 2);
 
     // Second run: unchanged fingerprints → no-op.
-    let report2 = reindex(&pool, &providers).await.unwrap();
+    let report2 = reindex(&pool, &providers, false).await.unwrap();
     for r in &report2.rulesets {
         assert!(r.unchanged, "second run must be a no-op: {r:?}");
         assert_eq!(r.entity_count, 0);
@@ -295,7 +295,7 @@ async fn changing_a_source_file_changes_the_fingerprint_and_rebuilds() {
     copy_dir(std::path::Path::new(FIXTURE_2014), &root).unwrap();
     let providers = vec![SourceProvider::new(&root, Ruleset::V2014, "test-2014").unwrap()];
 
-    let first = reindex(&pool, &providers).await.unwrap();
+    let first = reindex(&pool, &providers, false).await.unwrap();
     assert!(!first.rulesets[0].unchanged);
     assert_eq!(first.rulesets[0].entity_count, 11);
 
@@ -314,7 +314,7 @@ async fn changing_a_source_file_changes_the_fingerprint_and_rebuilds() {
         }));
     std::fs::write(&spells_path, serde_json::to_string(&doc).unwrap()).unwrap();
 
-    let second = reindex(&pool, &providers).await.unwrap();
+    let second = reindex(&pool, &providers, false).await.unwrap();
     assert!(!second.rulesets[0].unchanged);
     assert_eq!(second.rulesets[0].entity_count, 12);
     assert_ne!(
@@ -323,7 +323,7 @@ async fn changing_a_source_file_changes_the_fingerprint_and_rebuilds() {
     );
 
     // Unchanged again → no-op.
-    let third = reindex(&pool, &providers).await.unwrap();
+    let third = reindex(&pool, &providers, false).await.unwrap();
     assert!(third.rulesets[0].unchanged);
 
     // The new entity is searchable.
@@ -353,7 +353,7 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()>
 async fn get_by_ref_resolves_the_ruleref_identity() {
     let (pool, _dir) = test_pool().await;
     let providers = fixture_providers();
-    reindex(&pool, &providers).await.unwrap();
+    reindex(&pool, &providers, false).await.unwrap();
 
     let found = store::get_by_ref(&pool, Ruleset::V2014, "Zephyr Bolt", "TEST")
         .await
@@ -393,7 +393,7 @@ async fn search_sanitizes_fts_syntax_safely() {
     assert_eq!(store::sanitize_fts_query(""), None);
 
     let (pool, _dir) = test_pool().await;
-    reindex(&pool, &fixture_providers()).await.unwrap();
+    reindex(&pool, &fixture_providers(), false).await.unwrap();
     // Hostile input queries return results or empty — never an error.
     for q in [
         "\"\"\" OR NEAR(a b) AND *",
@@ -409,7 +409,7 @@ async fn search_sanitizes_fts_syntax_safely() {
 #[tokio::test]
 async fn prefix_search_matches_partial_words() {
     let (pool, _dir) = test_pool().await;
-    reindex(&pool, &fixture_providers()).await.unwrap();
+    reindex(&pool, &fixture_providers(), false).await.unwrap();
     // "zeph" (prefix) finds "Zephyr Bolt" — the quick-search UX. The
     // class mentioning it matches too; the spell ranks first (name
     // weighting).
@@ -436,7 +436,7 @@ async fn provider_validation_rejects_bad_configs() {
         SourceProvider::new("/b", Ruleset::V2024, "dup").unwrap(),
     ];
     let (pool, _dir) = test_pool().await;
-    assert!(reindex(&pool, &providers).await.is_err());
+    assert!(reindex(&pool, &providers, false).await.is_err());
 }
 
 #[tokio::test]
@@ -444,7 +444,7 @@ async fn missing_provider_directory_is_a_reported_error() {
     let (pool, _dir) = test_pool().await;
     let providers =
         vec![SourceProvider::new("/nonexistent-provider-dir", Ruleset::V2014, "ghost").unwrap()];
-    let err = reindex(&pool, &providers).await;
+    let err = reindex(&pool, &providers, false).await;
     assert!(err.is_err());
     // The index tables are untouched (transactional rebuild; nothing ran).
     let status = store::status(&pool).await.unwrap();
@@ -513,4 +513,40 @@ fn tagged_entry_names_render_to_their_display_form() {
         hound.plain_text
     );
     assert!(!hound.plain_text.contains("{@"));
+}
+
+// --- Fix pass #41: extraction-version salt + force ------------------------
+
+#[tokio::test]
+async fn fingerprint_is_salted_with_the_extraction_version_and_force_rebuilds() {
+    let (pool, _dir) = test_pool().await;
+    let providers = fixture_providers();
+
+    let report = reindex(&pool, &providers, false).await.unwrap();
+    assert!(report.rulesets.iter().all(|r| !r.unchanged));
+    // Unchanged sources + unchanged extraction → no-op.
+    let report = reindex(&pool, &providers, false).await.unwrap();
+    assert!(report.rulesets.iter().all(|r| r.unchanged));
+
+    // A DB built by an OLDER extraction version (different fingerprint
+    // salt) must rebuild, not report unchanged: simulate by storing the
+    // previous run's fingerprints as pre-salt values.
+    sqlx::query("UPDATE index_runs SET fingerprint = 'pre-salt-fingerprint'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let report = reindex(&pool, &providers, false).await.unwrap();
+    assert!(report.rulesets.iter().all(|r| !r.unchanged));
+    assert!(report.rulesets.iter().all(|r| r.entity_count > 0));
+
+    // Back to no-op, then --force rebuilds despite the matching fingerprint.
+    let report = reindex(&pool, &providers, false).await.unwrap();
+    assert!(report.rulesets.iter().all(|r| r.unchanged));
+    let forced = reindex(&pool, &providers, true).await.unwrap();
+    assert!(forced.rulesets.iter().all(|r| !r.unchanged));
+    assert!(forced.rulesets.iter().all(|r| r.entity_count > 0));
+    // …and the forced run's rows carry the fresh fingerprint, so the
+    // next normal run is a no-op again.
+    let report = reindex(&pool, &providers, false).await.unwrap();
+    assert!(report.rulesets.iter().all(|r| r.unchanged));
 }

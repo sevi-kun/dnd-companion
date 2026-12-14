@@ -254,7 +254,13 @@ button[aria-pressed="true"] {
 .type-count { display: inline-block; margin: 0 0.5rem 0.15rem 0; font-size: 0.8rem; }
 .provider-list { margin: 0.25rem 0; }
 .provider-list li { font-size: 0.8rem; }
-.reindex-button { margin-top: 1rem; }
+.force-label {
+    display: block;
+    margin-top: 1rem;
+    font-size: 0.8rem;
+    color: var(--text-dim);
+}
+.reindex-button { margin-top: 0.4rem; }
 
 iframe {
     flex: 1;
