@@ -118,7 +118,23 @@ elif [ "$HAS_COMPOSE" = "1" ]; then
 fi
 
 # --- 5. Verify health (not mere liveness) ------------------------------------
+# Bounded wait: containers restart with a start-up grace period
+# (silverbullet-mcp needs a few seconds), so poll health up to 90s
+# before declaring failure (M6 E2E finding: the single immediate check
+# raced the MCP container's 'starting' state).
 log "verifying health"
+i=0
+while [ "$i" -lt 45 ]; do
+    all_healthy=1
+    for c in 5etools-2014-static 5etools-2024-static silverbullet silverbullet-mcp dnd-companion; do
+        status="$($PODMAN inspect --format '{{.State.Health.Status}}' "$c" 2>/dev/null || echo missing)"
+        if [ "$status" != "healthy" ]; then
+            all_healthy=0
+        fi
+    done
+    [ "$all_healthy" = "1" ] && break
+    i=$((i + 2)); sleep 2
+done
 for c in 5etools-2014-static 5etools-2024-static silverbullet silverbullet-mcp dnd-companion; do
     status="$($PODMAN inspect --format '{{.State.Health.Status}}' "$c" 2>/dev/null || echo missing)"
     if [ "$status" != "healthy" ]; then
