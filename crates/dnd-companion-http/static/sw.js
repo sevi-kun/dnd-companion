@@ -3,7 +3,7 @@
 // Two caching layers:
 //
 // 1. Static assets (vendored, versioned): cache-first with background
-//    refresh, exactly as in M1 (cache "dnd-static-v4").
+//    refresh, exactly as in M1 (cache "dnd-static-v5").
 //
 // 2. The app shell (the dashboard at "/") — SESSION-AWARE: the dashboard
 //    HTML embeds the session's CSRF token and per-user data, and the SW
@@ -24,12 +24,13 @@
 // queue and sheet snapshot live in IndexedDB (app.js), not here.
 "use strict";
 
-const CACHE = "dnd-static-v4";
+const CACHE = "dnd-static-v5";
 const SHELL_CACHE = "dnd-shell-v1";
 const PRECACHE = [
     "/static/style.css",
     "/static/app.js",
     "/static/chat.js",
+    "/static/picker.js",
     "/static/htmx.min.js",
     "/static/offline.html",
 ];

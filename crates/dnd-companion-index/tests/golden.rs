@@ -351,6 +351,94 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()>
 // --- Query API -----------------------------------------------------------
 
 #[tokio::test]
+async fn search_typed_filters_entity_types() {
+    // The M6 typed query (pickers, encounter view): same FTS baseline,
+    // narrowed to a whitelist of entity types (#60, spec §12).
+    let (pool, _dir) = test_pool().await;
+    reindex(&pool, &fixture_providers(), false).await.unwrap();
+
+    // A query matching the fixture monster, narrowed to monsters.
+    let monster_only = store::search_typed(&pool, Ruleset::V2014, &["monster"], "aether", 20)
+        .await
+        .unwrap();
+    assert!(
+        monster_only.iter().all(|h| h.entity_type == "monster"),
+        "typed search must only return the requested types: {monster_only:?}"
+    );
+    assert!(!monster_only.is_empty(), "fixture monster must be findable");
+
+    // The same query across spell+monster still returns the monster…
+    let both = store::search_typed(&pool, Ruleset::V2014, &["spell", "monster"], "aether", 20)
+        .await
+        .unwrap();
+    assert!(both.iter().any(|h| h.entity_type == "monster"));
+    // …but narrowing it to spells excludes the monster (the filter is
+    // the point of the typed query).
+    let spells_only = store::search_typed(&pool, Ruleset::V2014, &["spell"], "aether", 20)
+        .await
+        .unwrap();
+    assert!(
+        spells_only.is_empty(),
+        "the monster must not leak through the spell filter: {spells_only:?}"
+    );
+    // And a spell query through the spell filter does find the spell.
+    let spell = store::search_typed(&pool, Ruleset::V2014, &["spell"], "zephyr", 20)
+        .await
+        .unwrap();
+    assert!(spell.iter().all(|h| h.entity_type == "spell") && !spell.is_empty());
+
+    // Ruleset scoping still applies (spec §4.3: a character is strictly
+    // one ruleset; the pickers are ruleset-scoped).
+    let wrong_ruleset = store::search_typed(&pool, Ruleset::V2024, &["monster"], "aether", 20)
+        .await
+        .unwrap();
+    assert!(
+        wrong_ruleset.is_empty(),
+        "2014-only fixture must not leak into 2024: {wrong_ruleset:?}"
+    );
+
+    // Sanitized-away queries (FTS5 operators) return empty, not an error.
+    let op_query = store::search_typed(&pool, Ruleset::V2014, &["spell"], "NOT NEAR", 20)
+        .await
+        .unwrap();
+    assert!(op_query.is_empty());
+}
+
+#[tokio::test]
+async fn search_typed_rejects_unknown_or_empty_types() {
+    let (pool, _dir) = test_pool().await;
+    reindex(&pool, &fixture_providers(), false).await.unwrap();
+
+    // Unknown type: a loud error, never a silent empty result.
+    let err = store::search_typed(&pool, Ruleset::V2014, &["drop table"], "x", 5).await;
+    assert!(err.is_err());
+    // Empty and over-long type lists are rejected too.
+    assert!(
+        store::search_typed(&pool, Ruleset::V2014, &[], "x", 5)
+            .await
+            .is_err()
+    );
+    let many: Vec<&str> = entity::known_entity_types();
+    assert!(
+        many.len() > 16,
+        "the known-type list itself is fine, but a filter of >16 entries must be rejected"
+    );
+    // Build a >16 list of known types (validation happens after the
+    // length check, so this fails on length first).
+    let over: Vec<&str> = (0..17).map(|_| "spell").collect();
+    assert!(
+        store::search_typed(&pool, Ruleset::V2014, &over, "x", 5)
+            .await
+            .is_err()
+    );
+    // Sanity: every known type is accepted by the whitelist.
+    for t in entity::known_entity_types() {
+        let res = store::search_typed(&pool, Ruleset::V2014, &[t], "aether", 5).await;
+        assert!(res.is_ok(), "known type {t} must be accepted");
+    }
+}
+
+#[tokio::test]
 async fn get_by_ref_resolves_the_ruleref_identity() {
     let (pool, _dir) = test_pool().await;
     let providers = fixture_providers();
@@ -719,4 +807,150 @@ async fn status_lists_rulesets_with_runs_but_no_entities() {
         .expect("2014 stays visible with its entities");
     assert!(s2014.entity_count > 0);
     assert!(!s2014.by_type.is_empty());
+}
+
+// --- M6: homebrew drop-folder ingestion through the provider seam ---------
+//
+// Spec §12 / ADR-007: a homebrew folder ingests by adding it to the
+// configured provider list — zero ingestion-code changes. The drop-folder
+// layout (JSON directly in the folder, no `data/` subdir) goes through
+// the same strict parsing and size caps as the 5e.tools clones
+// (CWE-94), and removing the provider from the list purges its entities
+// on the next re-index (the rebuild re-ingests only the configured
+// providers; re-adding rebuilds).
+
+#[tokio::test]
+async fn homebrew_drop_folder_ingests_and_purges_with_config_alone() {
+    let (pool, _dir) = test_pool().await;
+
+    // A homebrew drop folder: flat layout (no data/), one JSON file with
+    // a homebrew monster (5etools-format, untrusted input — the same
+    // strict entity extraction applies).
+    let homebrew = tempfile::tempdir().unwrap();
+    let monster_json = serde_json::json!({
+        "monster": [{
+            "name": "Lantern Wisp",
+            "source": "HOMEBREW",
+            "size": "T",
+            "type": "undead",
+            "ac": 11,
+            "hp": {"average": 9, "formula": "2d8"},
+            "speed": {"fly": 30},
+            "trait": [{
+                "name": "Illumination",
+                "entries": ["The wisp sheds bright light in a 10-foot radius."]
+            }]
+        }]
+    });
+    std::fs::write(
+        homebrew.path().join("lantern-wisp.json"),
+        serde_json::to_string(&monster_json).unwrap(),
+    )
+    .unwrap();
+
+    let homebrew_provider =
+        SourceProvider::new(homebrew.path(), Ruleset::V2014, "homebrew-test").unwrap();
+    let mut providers = fixture_providers();
+    providers.push(homebrew_provider);
+
+    // 1. Ingest: the homebrew entity is queryable and source-tagged.
+    reindex(&pool, &providers, false).await.unwrap();
+    let found = store::get_by_ref(&pool, Ruleset::V2014, "Lantern Wisp", "HOMEBREW")
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1, "homebrew entity must be indexed");
+    assert_eq!(found[0].entity_type, "monster");
+    let hit = store::search(&pool, Ruleset::V2014, "lantern wisp", 5)
+        .await
+        .unwrap();
+    assert!(hit.iter().any(|h| h.source == "HOMEBREW"));
+    // The canonical fixture entity of the same ruleset survives.
+    let canonical = store::get_by_ref(&pool, Ruleset::V2014, "Aether Hound", "TEST")
+        .await
+        .unwrap();
+    assert_eq!(canonical.len(), 1);
+
+    // 2. Idempotency still holds with the extra provider configured.
+    let again = reindex(&pool, &providers, false).await.unwrap();
+    assert!(
+        again.rulesets.iter().all(|r| r.unchanged),
+        "unchanged providers incl. homebrew must be a no-op: {again:?}"
+    );
+
+    // 3. Remove the homebrew provider from the list → the next re-index
+    //    purges its entities (the rebuild re-ingests only configured
+    //    providers of the ruleset).
+    let mut without_homebrew = fixture_providers();
+    let report = reindex(&pool, &without_homebrew, false).await.unwrap();
+    assert!(!report.rulesets.iter().all(|r| r.unchanged));
+    let gone = store::get_by_ref(&pool, Ruleset::V2014, "Lantern Wisp", "HOMEBREW")
+        .await
+        .unwrap();
+    assert!(
+        gone.is_empty(),
+        "removed provider's entities must be purged"
+    );
+    // The canonical entity survives the purge.
+    let canonical_still = store::get_by_ref(&pool, Ruleset::V2014, "Aether Hound", "TEST")
+        .await
+        .unwrap();
+    assert_eq!(canonical_still.len(), 1);
+
+    // 4. Re-add the provider → the entity rebuilds.
+    without_homebrew
+        .push(SourceProvider::new(homebrew.path(), Ruleset::V2014, "homebrew-test").unwrap());
+    reindex(&pool, &without_homebrew, false).await.unwrap();
+    let back = store::get_by_ref(&pool, Ruleset::V2014, "Lantern Wisp", "HOMEBREW")
+        .await
+        .unwrap();
+    assert_eq!(back.len(), 1, "a re-added provider rebuilds");
+}
+
+#[tokio::test]
+async fn homebrew_json_is_untrusted_input() {
+    // CWE-94 discipline through the provider path: malformed files are
+    // skipped with a warning (not a crash), hostile entities are dropped
+    // by the same strict validation as core ingestion, and nothing from
+    // the folder ever reaches anything but the index tables.
+    let (pool, _dir) = test_pool().await;
+    let homebrew = tempfile::tempdir().unwrap();
+    std::fs::write(homebrew.path().join("not-json.json"), "{not json").unwrap();
+    std::fs::write(
+        homebrew.path().join("hostile.json"),
+        serde_json::json!({
+            "monster": [
+                {"name": "Evil<script>alert(1)</script>", "source": "HOMEBREW"},
+                {"name": "Duplicate|Pipe", "source": "HOMEBREW"},
+                {"name": "Good Homebrew Beast", "source": "HOMEBREW",
+                 "trait": [{"name": "Harmless", "entries": ["A plain trait."]}]}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let providers = vec![
+        SourceProvider::new(FIXTURE_2014, Ruleset::V2014, "test-2014").unwrap(),
+        SourceProvider::new(homebrew.path(), Ruleset::V2014, "homebrew-test").unwrap(),
+    ];
+    let report = reindex(&pool, &providers, false).await.unwrap();
+    let r2014 = report
+        .rulesets
+        .iter()
+        .find(|r| r.ruleset == Ruleset::V2014)
+        .unwrap();
+    assert!(
+        r2014.skipped_entities >= 2,
+        "the hostile entities must be skipped by strict validation: {report:?}"
+    );
+    let good = store::get_by_ref(&pool, Ruleset::V2014, "Good Homebrew Beast", "HOMEBREW")
+        .await
+        .unwrap();
+    assert_eq!(good.len(), 1, "the one valid entity indexes normally");
+    let evil = store::search(&pool, Ruleset::V2014, "alert script", 10)
+        .await
+        .unwrap();
+    assert!(
+        evil.is_empty(),
+        "no markup entity may be queryable: {evil:?}"
+    );
 }

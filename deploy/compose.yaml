@@ -12,6 +12,11 @@
 #   just dev          # generate deploy/.env if missing, build, up, health
 #   just dev-init     # create the owner + re-index
 #
+# deploy/update.sh merges deploy/compose.local.yaml (the untracked local
+# override) automatically when it exists, so override-enabled stacks
+# survive updates; `just dev` itself does NOT — bring override stacks up
+# with both -f files (see the README's development section).
+#
 # Mount-label rule: a host directory mounted by MORE THAN ONE container
 # gets the shared label :z (no per-container MCS categories — a :Z relabel
 # by the second container would lock the first out under SELinux
@@ -109,6 +114,13 @@ services:
       # DND_RULES_SOURCES_* keys; spec §7.3 — the app never writes them).
       - ${DND_STACK_DIR:-/opt/dnd-companion}/5etools-2014:/srv/5etools-2014:ro,z
       - ${DND_STACK_DIR:-/opt/dnd-companion}/5etools-2024:/srv/5etools-2024:ro,z
+      # Homebrew drop folder (M6, ADR-007): mount the folder here and add
+      # the matching DND_RULES_SOURCES_EXTRA entry in deploy/.env, e.g.
+      #   DND_RULES_SOURCES_EXTRA=/srv/homebrew:|2024|homebrew
+      # — one config entry + a re-index; removing the entry purges its
+      # entities on the next re-index. Enable by uncommenting BOTH this
+      # mount and the env entry (compose cannot conditionally mount).
+      #- ${DND_STACK_DIR:-/opt/dnd-companion}/homebrew:/srv/homebrew:ro,z
     healthcheck:
       test: ["CMD", "dnd-companion", "healthcheck"]
       interval: 30s

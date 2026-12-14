@@ -4,6 +4,7 @@ pub mod admin;
 pub mod characters;
 pub mod chat;
 pub mod dashboard;
+pub mod encounters;
 pub mod health;
 pub mod login;
 pub mod notes;
@@ -102,7 +103,8 @@ pub fn router(state: AppState) -> Router {
     // M5 note-write approval gate + journal + sheet mirror. The mirror
     // posts a small form-less body (character id in the path), the journal
     // route has no body, and the approve/reject routes have no body: all
-    // under the central CSRF header check.
+    // under the central CSRF header check. The M6 chat snippet command
+    // posts a small JSON envelope ({title}).
     let notes_routes = Router::new()
         .route(
             "/notes-proposals/{id}/approve",
@@ -113,6 +115,7 @@ pub fn router(state: AppState) -> Router {
             post(notes::reject_note_proposal),
         )
         .route("/chat/conversations/{id}/journal", post(notes::journal))
+        .route("/chat/conversations/{id}/snippet", post(notes::snippet))
         .route("/characters/{id}/mirror-note", post(notes::mirror_note))
         .route_layer(axum::extract::DefaultBodyLimit::max(CHAT_LIMIT));
 
@@ -120,6 +123,13 @@ pub fn router(state: AppState) -> Router {
     let wizard_routes = Router::new()
         .route("/wizard/assist", post(wizard::assist))
         .route_layer(axum::extract::DefaultBodyLimit::max(wizard::WIZARD_LIMIT));
+
+    // M6 encounter/prep view: the page (small read) and the proposal
+    // form (title, note, ruleset, and a capped JSON refs array).
+    let encounter_routes = Router::new()
+        .route("/encounter", get(encounters::page))
+        .route("/encounter/propose", post(encounters::propose))
+        .route_layer(axum::extract::DefaultBodyLimit::max(FORM_LIMIT));
 
     Router::new()
         // Public routes (see middleware::is_public).
@@ -131,14 +141,17 @@ pub fn router(state: AppState) -> Router {
         // Authenticated routes.
         .route("/", get(dashboard::dashboard))
         .route("/logout", post(login::logout))
-        // Rules index (M3): quick search for the docs panel (any
-        // authenticated user), admin status + re-index (owner-only).
+        // Rules index (M3): quick search for the docs panel + the M6
+        // picker query (any authenticated user); admin status +
+        // re-index (owner-only).
         .route("/rules/search", get(rules::search))
+        .route("/rules/pick", get(rules::pick))
         .route("/admin/index", get(admin::index_status))
         .merge(admin_rebuild)
         .merge(chat_routes)
         .merge(notes_routes)
         .merge(wizard_routes)
+        .merge(encounter_routes)
         .merge(character_forms)
         .merge(character_pages)
         .merge(sync)

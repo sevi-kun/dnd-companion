@@ -24,7 +24,10 @@
     const state = {
         docs: { open: false, edition: "2024", editionPinned: false, width: null, side: "right", url: {} },
         notes: { open: false, width: null, side: "right", url: null },
-        chat: { open: false, x: null, y: null, w: null, h: null, width: null },
+        // #61: `docked` renders the chat as a third side panel (sharing
+        // the #62 side/width machinery); the floating overlay stays the
+        // default (spec §4.1). The choice persists like the rest.
+        chat: { open: false, docked: false, x: null, y: null, w: null, h: null, width: null, side: "right" },
     };
 
     function loadState() {
@@ -67,7 +70,34 @@
         applySide("notes", state.notes.side);
         if (state.docs.width) applyWidth("docs-panel", state.docs.width);
         if (state.notes.width) applyWidth("notes-panel", state.notes.width);
-        applyChatGeom();
+        applyDocked();
+    }
+
+    // --- Docked chat mode (#61) -------------------------------------------
+    //
+    // A toggle renders the chat as a third side panel sharing the #62
+    // panel machinery (side setting, width, edge drag-resize); the
+    // floating overlay stays the DEFAULT. Layout change only — the same
+    // routes, SSE stream, and chat.js logic serve both. Delegated events
+    // wire the buttons because the chat header HTML loads dynamically.
+
+    function applyDocked() {
+        const panel = $("chat-panel");
+        if (!panel) return;
+        const docked = state.chat.docked === true;
+        panel.classList.toggle("docked", docked);
+        if (docked) {
+            applySide("chat", state.chat.side);
+            if (state.chat.width) applyWidth("chat-panel", state.chat.width);
+        } else {
+            applyChatGeom();
+        }
+        saveState();
+    }
+
+    function toggleDocked() {
+        state.chat.docked = !state.chat.docked;
+        applyDocked();
     }
 
     // Per-panel left/right side (issue #62), persisted like the other
@@ -607,10 +637,19 @@
         }
     });
 
-    // Helpers used by the wizard assist buttons' hx-vals (htmx js: values).
+    // Helpers used by the wizard assist buttons' hx-vals (htmx js: values)
+    // and the M6 index-backed pickers. On the creation form the checked
+    // radio decides; on the edit form the ruleset is a hidden input
+    // (immutable after creation); standalone pages (the encounter view)
+    // use a select — read whichever is present so pickers stay
+    // ruleset-scoped to the character's own ruleset (#60).
     window.dndRuleset = function () {
         const checked = document.querySelector('input[name="ruleset"]:checked');
-        return (checked && checked.value) || "2024";
+        if (checked && checked.value) return checked.value;
+        const select = document.querySelector('select[name="ruleset"]');
+        if (select && select.value) return select.value;
+        const locked = document.querySelector('input[type="hidden"][name="ruleset"]');
+        return (locked && locked.value) || "2024";
     };
     window.dndField = function (name) {
         const el = document.querySelector('[name="' + name + '"]');
@@ -637,8 +676,6 @@
         $("notes-close").addEventListener("click", () => setPanel("notes", false));
         $("docs-side").addEventListener("click", () => toggleSide("docs"));
         $("notes-side").addEventListener("click", () => toggleSide("notes"));
-        wireDragHandle("docs");
-        wireDragHandle("notes");
         // Manual edition choice pins the toggle (spec §4.3: it still defaults
         // to the active character's ruleset until pinned).
         $("docs-ed-2024").addEventListener("click", () => setEdition("2024", true, true));
@@ -648,68 +685,103 @@
             if (event.key === "Enter") { event.preventDefault(); quickSearch(); }
         });
 
-        for (const button of document.querySelectorAll(".panel-resize")) {
-            button.addEventListener("click", () => {
-                const panel = $(button.dataset.target);
-                const delta = Number(button.dataset.delta) || 0;
-                const current = panel.getBoundingClientRect().width;
-                const next = Math.max(240, Math.min(760, current + delta));
-                panel.style.width = next + "px";
-                if (button.dataset.target === "chat-panel") {
-                    state.chat.width = next;
-                    state.chat.w = next;
-                } else {
-                    state[button.dataset.target === "docs-panel" ? "docs" : "notes"].width = next;
-                }
-                saveState();
-            });
+        // Panel resize buttons (issue #62): delegated — the chat panel's
+        // buttons live in dynamically loaded HTML (#chat-inner), so a
+        // static scan misses them; one delegated listener covers the
+        // static docs/notes controls AND the chat's (#62/#61). The same
+        // listener dispatches the docked-chat toggles (#61).
+        function resizePanelButton(button) {
+            const panel = $(button.dataset.target);
+            if (!panel) return;
+            const delta = Number(button.dataset.delta) || 0;
+            const current = panel.getBoundingClientRect().width;
+            const next = Math.max(240, Math.min(760, current + delta));
+            panel.style.width = next + "px";
+            if (button.dataset.target === "chat-panel") {
+                state.chat.width = next;
+                state.chat.w = next;
+            } else {
+                state[button.dataset.target === "docs-panel" ? "docs" : "notes"].width = next;
+            }
+            saveState();
         }
+        // Delegated ONLY: a static scan would double-bind the docs/notes
+        // buttons (self-review iteration 1) — one listener covers the
+        // static controls and the chat panel's dynamically loaded ones.
+        document.addEventListener("click", (event) => {
+            const target = event.target instanceof Element ? event.target : null;
+            const resize = target && target.closest(".panel-resize");
+            if (resize) {
+                event.preventDefault();
+                resizePanelButton(resize);
+                return;
+            }
+            if (target && target.closest("#chat-dock")) {
+                event.preventDefault();
+                toggleDocked();
+                return;
+            }
+            if (target && target.closest("#chat-side")) {
+                event.preventDefault();
+                toggleSide("chat");
+            }
+        });
 
-        // Edge drag-resize (issue #62): pointer drag on the handle; the
-        // ± buttons and the handle's arrow keys remain the keyboard paths
+        // Edge drag-resize (issue #62), delegated: pointer drag on any
+        // `.panel-drag-handle[data-panel]` — the chat handle loads with
+        // its panel HTML, so delegation covers all three panels. The ±
+        // buttons and the handle's arrow keys remain the keyboard paths
         // (spec §6).
-        function wireDragHandle(name) {
-            const handle = $(name + "-drag-handle");
+        document.addEventListener("pointerdown", (event) => {
+            const handle = event.target instanceof Element
+                ? event.target.closest(".panel-drag-handle[data-panel]")
+                : null;
+            if (!handle) return;
+            const name = handle.dataset.panel;
             const panel = $(name + "-panel");
-            if (!handle || !panel) return;
-            handle.addEventListener("pointerdown", (event) => {
-                event.preventDefault();
-                handle.setPointerCapture(event.pointerId);
-                const startX = event.clientX;
-                const startWidth = panel.getBoundingClientRect().width;
-                const startSide = state[name].side;
-                const move = (ev) => {
-                    const delta = startSide === "right"
-                        ? ev.clientX - startX   // dragging the left edge left = wider
-                        : startX - ev.clientX; // pinned left: dragging right edge right = wider
-                    const next = Math.max(240, Math.min(760, startWidth - delta));
-                    panel.style.width = next + "px";
-                };
-                const up = (ev) => {
-                    handle.releasePointerCapture(ev.pointerId);
-                    handle.removeEventListener("pointermove", move);
-                    handle.removeEventListener("pointerup", up);
-                    handle.removeEventListener("pointercancel", up);
-                    state[name].width = Math.round(panel.getBoundingClientRect().width);
-                    saveState();
-                    ev.preventDefault();
-                };
-                handle.addEventListener("pointermove", move);
-                handle.addEventListener("pointerup", up);
-                handle.addEventListener("pointercancel", up);
-            });
-            // Keyboard resize on the handle (the buttons stay too).
-            handle.addEventListener("keydown", (event) => {
-                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                event.preventDefault();
-                const delta = event.key === "ArrowLeft" ? -40 : 40;
-                const current = panel.getBoundingClientRect().width;
-                const next = Math.max(240, Math.min(760, current + delta));
+            if (!panel) return;
+            event.preventDefault();
+            handle.setPointerCapture(event.pointerId);
+            const startX = event.clientX;
+            const startWidth = panel.getBoundingClientRect().width;
+            const startSide = state[name].side;
+            const move = (ev) => {
+                const delta = startSide === "right"
+                    ? ev.clientX - startX   // dragging the left edge left = wider
+                    : startX - ev.clientX; // pinned left: dragging right edge right = wider
+                const next = Math.max(240, Math.min(760, startWidth - delta));
                 panel.style.width = next + "px";
-                state[name].width = Math.round(next);
+            };
+            const up = (ev) => {
+                handle.releasePointerCapture(event.pointerId);
+                handle.removeEventListener("pointermove", move);
+                handle.removeEventListener("pointerup", up);
+                handle.removeEventListener("pointercancel", up);
+                state[name].width = Math.round(panel.getBoundingClientRect().width);
                 saveState();
-            });
-        }
+                ev.preventDefault();
+            };
+            handle.addEventListener("pointermove", move);
+            handle.addEventListener("pointerup", up);
+            handle.addEventListener("pointercancel", up);
+        });
+        document.addEventListener("keydown", (event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            const handle = event.target instanceof Element
+                ? event.target.closest(".panel-drag-handle[data-panel]")
+                : null;
+            if (!handle) return;
+            event.preventDefault();
+            const name = handle.dataset.panel;
+            const panel = $(name + "-panel");
+            if (!panel) return;
+            const delta = event.key === "ArrowLeft" ? -40 : 40;
+            const current = panel.getBoundingClientRect().width;
+            const next = Math.max(240, Math.min(760, current + delta));
+            panel.style.width = next + "px";
+            state[name].width = Math.round(next);
+            saveState();
+        });
 
         // Keyboard shortcuts (spec §6: everything reachable without a mouse).
         document.addEventListener("keydown", (event) => {
@@ -825,8 +897,21 @@
 
     loadState();
     document.addEventListener("DOMContentLoaded", () => {
-        wire();
-        applyPanelState();
+        // The dashboard shell (toggle buttons + panels) exists only on the
+        // dashboard; standalone pages (character form, import, admin,
+        // encounter) share this file for its helpers. Wiring the shell on
+        // a page without it used to throw at the first addEventListener,
+        // silently killing everything below it on those pages — including
+        // the standard-array dropdowns (#58) and the offline queue on the
+        // edit form (found in the M6 self-review; fixed here).
+        const shell = Boolean($("toggle-docs"));
+        if (shell) {
+            wire();
+            applyPanelState();
+        } else {
+            wireStandardArray();
+            wireOffline();
+        }
         registerServiceWorker();
         snapshotCurrentSheet();
     });

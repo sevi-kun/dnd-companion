@@ -202,26 +202,36 @@ fn env_or(key: &str, default: &str) -> String {
 /// seam). Provider directories need not exist at startup — a re-index
 /// reports them — but tag/directory validation fails fast here.
 fn rules_providers_from_env() -> Result<Vec<SourceProvider>> {
+    providers_from_specs(
+        &env_or(ENV_RULES_SOURCES_2014, "/srv/5etools-2014"),
+        &env_or(ENV_RULES_SOURCES_2024, "/srv/5etools-2024"),
+        &env_or(ENV_RULES_SOURCES_EXTRA, ""),
+    )
+}
+
+/// Pure provider-list builder (unit-tested): the canonical 5e.tools
+/// providers plus the `;`-separated `path|ruleset|tag` extra specs —
+/// the ADR-007 homebrew drop-folder seam. Tags must be distinct across
+/// providers (a collision would make entity provenance ambiguous) and
+/// distinct from the canonical provider tags by construction
+/// (`5etools-2014` / `5etools-2024` are already taken by the canonical
+/// two; `validate_providers` rejects the duplicate loudly).
+fn providers_from_specs(
+    dir_2014: &str,
+    dir_2024: &str,
+    extra: &str,
+) -> Result<Vec<SourceProvider>> {
     let mut providers = vec![
-        SourceProvider::new(
-            env_or(ENV_RULES_SOURCES_2014, "/srv/5etools-2014"),
-            Ruleset::V2014,
-            "5etools-2014",
-        )?,
-        SourceProvider::new(
-            env_or(ENV_RULES_SOURCES_2024, "/srv/5etools-2024"),
-            Ruleset::V2024,
-            "5etools-2024",
-        )?,
+        SourceProvider::new(dir_2014, Ruleset::V2014, "5etools-2014")?,
+        SourceProvider::new(dir_2024, Ruleset::V2024, "5etools-2024")?,
     ];
-    let extra = env_or(ENV_RULES_SOURCES_EXTRA, "");
     for spec in extra.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         let parts: Vec<&str> = spec.split('|').map(str::trim).collect();
         if parts.len() != 3 {
-            bail!("{ENV_RULES_SOURCES_EXTRA} entries must be path|ruleset|tag (got {spec:?})");
+            bail!("extra source entries must be path|ruleset|tag (got {spec:?})");
         }
         let ruleset = Ruleset::parse(parts[1])
-            .with_context(|| format!("{ENV_RULES_SOURCES_EXTRA}: ruleset must be 2014 or 2024"))?;
+            .with_context(|| "extra sources: ruleset must be 2014 or 2024")?;
         providers.push(SourceProvider::new(parts[0], ruleset, parts[2])?);
     }
     dnd_companion_index::provider::validate_providers(&providers)?;
@@ -253,5 +263,49 @@ fn parse_bool(raw: &str, key: &str) -> Result<bool> {
         "true" | "1" | "yes" => Ok(true),
         "false" | "0" | "no" => Ok(false),
         _ => bail!("{key} must be true or false (got {raw})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The homebrew seam (spec §12, ADR-007): extra `path|ruleset|tag`
+    /// specs extend the provider list — one config entry, zero
+    /// ingestion-code changes. Invalid specs fail fast at startup.
+    #[test]
+    fn extra_specs_extend_the_provider_list() {
+        let providers = providers_from_specs(
+            "/srv/5etools-2014",
+            "/srv/5etools-2024",
+            "/srv/homebrew|2024|homebrew-mine; /srv/morebrew|2014|morebrew",
+        )
+        .expect("valid specs");
+        assert_eq!(providers.len(), 4);
+        assert_eq!(providers[2].dir, PathBuf::from("/srv/homebrew"));
+        assert_eq!(providers[2].ruleset, Ruleset::V2024);
+        assert_eq!(providers[2].tag, "homebrew-mine");
+        assert_eq!(providers[3].tag, "morebrew");
+        // Empty extra = just the canonical two.
+        let canonical = providers_from_specs("/a", "/b", "").expect("valid");
+        assert_eq!(canonical.len(), 2);
+    }
+
+    #[test]
+    fn extra_specs_reject_bad_shapes_rulesets_and_collisions() {
+        // Wrong shape.
+        assert!(providers_from_specs("/a", "/b", "/srv/hb|2024").is_err());
+        // Bad ruleset.
+        assert!(providers_from_specs("/a", "/b", "/srv/hb|1999|hb").is_err());
+        // Bad tag charset.
+        assert!(providers_from_specs("/a", "/b", "/srv/hb|2024|Bad Tag!").is_err());
+        // Tag collision with the canonical providers (ADR-007: tags are
+        // identity — a duplicate is rejected loudly, never silently
+        // ambiguous).
+        assert!(providers_from_specs("/a", "/b", "/srv/hb|2024|5etools-2014").is_err());
+        // Tag collision between two extra providers.
+        assert!(providers_from_specs("/a", "/b", "/srv/hb|2024|dup; /srv/other|2024|dup").is_err());
+        // Duplicate directory for the same ruleset.
+        assert!(providers_from_specs("/a", "/b", "/srv/hb|2024|hb; /srv/hb|2024|hb2").is_err());
     }
 }

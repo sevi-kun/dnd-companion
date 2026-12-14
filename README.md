@@ -5,11 +5,13 @@ A self-hosted web application for playing D&D 5e (2014 rules) and D&D 5.5e
 assistant, embedding the 5e.tools documentation sites and a SilverBullet notes
 space as panels. Built with Rust, axum, HTMX, and SQLite.
 
-**Status:** M5 — notes + AI polish. The full stack runs: character sheets,
-the rules index, the AI assistant with tool calling and approval-gated
-proposals, and the notes integration (search/read through silverbullet-mcp,
-approval-gated note writes, the journal command, the markdown sheet
-mirror). Remaining: M6 extensions. The product spec lives in
+**Status:** M6 — extensions (the final planned milestone). The full stack
+runs: character sheets, the rules index, the AI assistant with tool
+calling and approval-gated proposals, the notes integration
+(search/read through silverbullet-mcp, approval-gated note writes, the
+journal command, the markdown sheet mirror), and the M6 extensions (the
+encounter/prep view, homebrew drop-folder ingestion, chat commands,
+index-backed pickers, the docked chat option). The product spec lives in
 [`docs/SPEC.md`](docs/SPEC.md), the architecture (with ADRs and the threat
 model) in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and per-milestone
 build logs in [`docs/SESSIONS/`](docs/SESSIONS) (the M5 one documents the
@@ -66,6 +68,9 @@ Details worth knowing:
   Experiments go in the untracked `deploy/compose.local.yaml`
   (`-f deploy/compose.yaml -f deploy/compose.local.yaml`), which is
   gitignored precisely because it contains private host paths.
+  `deploy/update.sh` merges the override automatically when the file
+  exists, so an override-enabled stack (e.g. a homebrew mount) survives
+  updates instead of failing the re-index step.
 - **Distrobox path visibility.** Podman executes on the *host*; a path
   created inside the distrobox is container-local and invisible to it.
   Only host-visible paths work for bind mounts — which is why the local
@@ -167,6 +172,40 @@ Inside the distrobox:
   proposal is surfaced as a conflict, never silently overwritten. The
   space layout stays simple: `journal/YYYY-MM-DD.md` pages and
   `characters/<slug>.md` mirrors.
+- **Extensions** (M6):
+  - **Encounter prep** (the sheet pane's **Prep** button): pick monsters
+    and items from the rules index (or add any indexed `name|source`
+    manually) into a per-session markdown page proposed as
+    `encounters/YYYY-MM-DD-<title>.md` — a note-write proposal you
+    approve, exactly like journal/mirror. Entity names come
+    canonicalized from the index (unknown refs are rejected); the page
+    lists names and sources only — no dice, ever.
+  - **Index-backed pickers**: on the character form, the "☰ Pick"
+    buttons search the rules index (ruleset-scoped to the character's
+    ruleset) and fill `name|source` refs into species, background,
+    class, spells, and features. The picker is an accelerator — free
+    text stays fully available, and an empty or unreachable index just
+    means "type the ref manually".
+  - **Chat commands** (type `/help` in the chat): `/journal` (the same
+    command the button runs), `/save [title]` (propose the last
+    assistant reply as `snippets/YYYY-MM-DD-<title>.md` — a gated
+    note-write), and `/help`. Commands are deterministic app actions;
+    the model cannot register or run them.
+  - **Docked chat** (the chat header's **⬓ Dock** button): render the
+    chat as a third side panel with the same side/resize machinery as
+    docs/notes; the floating window stays the default and the choice is
+    remembered per browser.
+  - **Homebrew drop folder**: ingest a folder of 5etools-format homebrew
+    JSON by adding one config entry — `DND_RULES_SOURCES_EXTRA` in
+    `deploy/.env` (see `deploy/.env.example` and the commented mount in
+    `deploy/compose.yaml`) — then re-index. No ingestion-pipeline changes are needed for homebrew
+    (the only M6-era ingestion-crate changes are the shared identity-field
+    hardening and the extraction-v3 fingerprint salt); remove the entry and
+    re-index to purge the homebrew entities.
+  - **Automatic re-index detection**: re-index is fingerprint-keyed and
+    idempotent — `deploy/update.sh` invokes it after every update; an
+    unchanged index is a no-op, changed content (or a changed
+    extraction version) rebuilds.
 
 ## Deployment and privacy
 

@@ -234,6 +234,22 @@ pub struct ExtractStats {
     pub skipped: usize,
 }
 
+/// The distinct entity types the index knows (the `entity_type` values
+/// `TYPE_SPECS` can produce, sorted). The M6 typed-search filter accepts
+/// only values from this list — a fixed whitelist, never arbitrary
+/// caller text (CWE-94: the filter values end up in SQL as bound
+/// parameters, but an unknown type would be a silent empty result; the
+/// whitelist turns it into a loud error).
+pub fn known_entity_types() -> Vec<&'static str> {
+    let mut types: Vec<&'static str> = TYPE_SPECS
+        .iter()
+        .map(|(_, spec)| spec.entity_type)
+        .collect();
+    types.sort_unstable();
+    types.dedup();
+    types
+}
+
 /// Extracts all known entities from one parsed 5etools JSON document,
 /// appending them to `out`. Top-level keys not in the known-type map
 /// are ignored (that map is the tolerance seam for unknown/metadata
@@ -327,11 +343,21 @@ fn extract_one(
 
 /// A required non-empty string field, strictly validated: bounded length,
 /// no control characters, no `|` (keeps the `name|source` key and the
-/// deep-link hash unambiguous).
+/// deep-link hash unambiguous), and no `<`/`>` (M6 hardening: homebrew
+/// folders make entity names a live untrusted input vector, and a
+/// markup-bearing identity field has no legitimate use — every render
+/// boundary escapes anyway (CWE-79), but the identity fields are
+/// rejected at ingestion too; CWE-94 defense in depth).
 fn valid_text(value: &serde_json::Value, max: usize) -> Option<String> {
     let s = value.as_str()?;
     let len = s.chars().count();
-    if len == 0 || len > max || s.contains('|') || s.chars().any(char::is_control) {
+    if len == 0
+        || len > max
+        || s.contains('|')
+        || s.contains('<')
+        || s.contains('>')
+        || s.chars().any(char::is_control)
+    {
         return None;
     }
     Some(s.to_string())

@@ -112,13 +112,44 @@ elif [ "$HAS_COMPOSE" = "1" ]; then
         log "ERROR: $ENV_FILE missing (generate it with: just dev)"
         exit 1
     fi
-    # --force-recreate also refreshes SELinux labels on swapped content.
-    $PODMAN compose --file "$REPO_DIR/deploy/compose.yaml" \
-        --env-file "$ENV_FILE" up --detach --force-recreate
+    # Merge the untracked local override when present (finding #80): an
+    # owner who enabled, say, the homebrew mount via compose.local.yaml
+    # would otherwise watch every update fail closed at re-index (the
+    # override's mounts vanish under the tracked-file-only invocation).
+    # Fixed literal file names, existence-checked — nothing user-controlled
+    # reaches argv (CWE-78).
+    if [ -f "$REPO_DIR/deploy/compose.local.yaml" ]; then
+        log "merging deploy/compose.local.yaml (untracked local override)"
+        # --force-recreate also refreshes SELinux labels on swapped content.
+        $PODMAN compose --file "$REPO_DIR/deploy/compose.yaml" \
+            --file "$REPO_DIR/deploy/compose.local.yaml" \
+            --env-file "$ENV_FILE" up --detach --force-recreate
+    else
+        # --force-recreate also refreshes SELinux labels on swapped content.
+        $PODMAN compose --file "$REPO_DIR/deploy/compose.yaml" \
+            --env-file "$ENV_FILE" up --detach --force-recreate
+    fi
 fi
 
 # --- 5. Verify health (not mere liveness) ------------------------------------
+# Bounded wait: containers restart with a start-up grace period
+# (silverbullet-mcp needs a few seconds), so poll health up to 90 s
+# (the loop sleeps 2 s per iteration, 45 iterations) plus inspect
+# overhead before declaring failure (M6 E2E finding: the single
+# immediate check raced the MCP container's 'starting' state).
 log "verifying health"
+i=0
+while [ "$i" -lt 90 ]; do
+    all_healthy=1
+    for c in 5etools-2014-static 5etools-2024-static silverbullet silverbullet-mcp dnd-companion; do
+        status="$($PODMAN inspect --format '{{.State.Health.Status}}' "$c" 2>/dev/null || echo missing)"
+        if [ "$status" != "healthy" ]; then
+            all_healthy=0
+        fi
+    done
+    [ "$all_healthy" = "1" ] && break
+    i=$((i + 2)); sleep 2
+done
 for c in 5etools-2014-static 5etools-2024-static silverbullet silverbullet-mcp dnd-companion; do
     status="$($PODMAN inspect --format '{{.State.Health.Status}}' "$c" 2>/dev/null || echo missing)"
     if [ "$status" != "healthy" ]; then

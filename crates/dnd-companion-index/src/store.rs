@@ -111,12 +111,13 @@ fn now_rfc3339() -> Result<String, StoreError> {
 /// The extraction logic's own version, salted into every content
 /// fingerprint (review finding #41): a re-index must rebuild unchanged
 /// sources when ingestion logic changes, not only when the source files
-/// do. Bump this whenever extraction changes (this fix pass bumped it to
-/// v2 for the #38/#39/#40 tag-stripping fixes; the pre-fix extraction was
-/// effectively v1 and unsalted). `CARGO_PKG_VERSION` is bundled too, so a
-/// release also rotates fingerprints — intentional: re-extracting after an
-/// upgrade is safe and costs seconds.
-const EXTRACTION_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "|extraction-v2");
+/// do. Bump this whenever extraction changes (the #38/#39/#40
+/// tag-stripping fixes bumped it to v2; the M6 homebrew hardening —
+/// `<`/`>` rejected in identity fields — bumps it to v3).
+/// `CARGO_PKG_VERSION` is bundled too, so a release also rotates
+/// fingerprints — intentional: re-extracting after an upgrade is safe
+/// and costs seconds.
+const EXTRACTION_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "|extraction-v3");
 
 /// Computes the content fingerprint for one scanned provider set:
 /// SHA-256 over the extraction version followed by the sorted
@@ -520,22 +521,97 @@ pub async fn search(
     .fetch_all(pool)
     .await?;
     let mut hits = Vec::with_capacity(rows.len());
-    for row in rows {
-        let ruleset_str: String = row.get("ruleset");
-        hits.push(SearchHit {
-            ruleset: Ruleset::parse(&ruleset_str).ok_or_else(|| {
-                sqlx::Error::Configuration(
-                    format!("corrupt ruleset in rules_entities: {ruleset_str}").into(),
-                )
-            })?,
-            entity_type: row.get("entity_type"),
-            name: row.get("name"),
-            source: row.get("source"),
-            page_ref: row.get("page_ref"),
-            hash_path: row.get("hash_path"),
-        });
+    for row in &rows {
+        hits.push(search_hit_from(row)?);
     }
     Ok(hits)
+}
+
+/// Entity-type-filtered variant of [`search`] — the reusable typed query
+/// the M6 pickers and the encounter/prep view consume (#60, spec §12,
+/// ARCHITECTURE §6: the same FTS5 baseline, narrowed to a whitelist of
+/// entity types). `types` must be non-empty, at most 16 entries, and
+/// every entry must be a known index entity type
+/// ([`entity::known_entity_types`]); a caller passing an unknown type
+/// gets a loud error instead of a silently empty result. The filter is
+/// bound parameters only (CWE-94); `limit` is server-capped like
+/// `search`.
+pub async fn search_typed(
+    pool: &sqlx::SqlitePool,
+    ruleset: Ruleset,
+    types: &[&str],
+    raw_query: &str,
+    limit: u64,
+) -> Result<Vec<SearchHit>, StoreError> {
+    const MAX_TYPES: usize = 16;
+    if types.is_empty() || types.len() > MAX_TYPES {
+        return Err(StoreError::Db(sqlx::Error::Configuration(
+            format!("search_typed needs 1-{MAX_TYPES} entity types").into(),
+        )));
+    }
+    let known = entity::known_entity_types();
+    if let Some(unknown) = types.iter().find(|t| !known.contains(t)) {
+        return Err(StoreError::Db(sqlx::Error::Configuration(
+            format!("unknown entity type: {unknown}").into(),
+        )));
+    }
+    let Some(match_expr) = sanitize_fts_query(raw_query) else {
+        return Ok(Vec::new());
+    };
+    let limit = limit.clamp(1, 20);
+    let exact: String = raw_query
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .take(256)
+        .collect();
+    // QueryBuilder is the sanctioned dynamic-SQL path (sqlx 0.9): the
+    // only dynamic text is the `?` placeholder list; every value —
+    // match expression, ruleset, entity types, exact-name tier, limit —
+    // is a bind parameter, never interpolated.
+    let mut qb = sqlx::QueryBuilder::new(
+        "SELECT e.ruleset, e.entity_type, e.name, e.source, e.page_ref, e.hash_path
+         FROM rules_entities_fts f
+         JOIN rules_entities e ON e.id = f.rowid
+         WHERE rules_entities_fts MATCH ",
+    );
+    qb.push_bind(match_expr);
+    qb.push(" AND e.ruleset = ");
+    qb.push_bind(ruleset.as_str());
+    qb.push(" AND e.entity_type IN (");
+    for (i, t) in types.iter().enumerate() {
+        if i > 0 {
+            qb.push(", ");
+        }
+        qb.push_bind(*t);
+    }
+    qb.push(") ORDER BY CASE WHEN lower(e.name) = ");
+    qb.push_bind(exact);
+    qb.push(" THEN 0 ELSE 1 END, bm25(rules_entities_fts, 10.0, 5.0, 1.0), e.name LIMIT ");
+    qb.push_bind(limit as i64);
+    let rows: Vec<sqlx::sqlite::SqliteRow> = qb.build().fetch_all(pool).await?;
+    let mut hits = Vec::with_capacity(rows.len());
+    for row in rows {
+        hits.push(search_hit_from(&row)?);
+    }
+    Ok(hits)
+}
+
+/// Maps one `search`/`search_typed` row to a [`SearchHit`].
+fn search_hit_from(row: &sqlx::sqlite::SqliteRow) -> Result<SearchHit, StoreError> {
+    let ruleset_str: String = row.get("ruleset");
+    Ok(SearchHit {
+        ruleset: Ruleset::parse(&ruleset_str).ok_or_else(|| {
+            sqlx::Error::Configuration(
+                format!("corrupt ruleset in rules_entities: {ruleset_str}").into(),
+            )
+        })?,
+        entity_type: row.get("entity_type"),
+        name: row.get("name"),
+        source: row.get("source"),
+        page_ref: row.get("page_ref"),
+        hash_path: row.get("hash_path"),
+    })
 }
 
 /// Resolves `name|source` within a ruleset (the M2 `RuleRef` identity):

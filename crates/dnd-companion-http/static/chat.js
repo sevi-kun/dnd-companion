@@ -14,6 +14,11 @@
 //   - patch proposals are rendered server-side inside the messages
 //     partial; approve/reject are plain HTMX forms under the central CSRF
 //     middleware — nothing here applies a patch.
+//   - the M6 COMMAND REGISTRY (spec §12): deterministic app-side commands
+//     dispatched from the chat input ("/journal", "/save", "/help").
+//     Commands are fixed client-side dispatch entries over fixed server
+//     routes — the LLM cannot register or invoke them (they never reach
+//     the model), and note writes stay approval-gated like every other.
 "use strict";
 
 (function () {
@@ -30,6 +35,119 @@
         } catch (_e) {
             return "";
         }
+    }
+
+    // --- The command registry (M6) -------------------------------------------
+    //
+    // One entry per command: a description and a run(args) that performs
+    // a deterministic app-side action (fetch a fixed route, render the
+    // server's card). Adding a command = adding an entry here + the
+    // server route; the model never sees or runs commands (dispatch
+    // happens before any LLM call).
+
+    const COMMANDS = {
+        journal: {
+            desc: "write/append a session digest to the campaign journal (a note-write proposal you approve)",
+            run: function () {
+                return postCommand("/chat/conversations/" + currentConv + "/journal", null, "journal");
+            },
+        },
+        save: {
+            desc: "save the last assistant reply to the notes space (a note-write proposal you approve); optional title: /save <title>",
+            run: function (args) {
+                const body = JSON.stringify({ title: (args || "").trim() });
+                return postCommand("/chat/conversations/" + currentConv + "/snippet", body, "snippet");
+            },
+        },
+        help: {
+            desc: "list the chat commands",
+            run: function () {
+                showHelp();
+                return Promise.resolve();
+            },
+        },
+    };
+
+    function runCommand(raw) {
+        const trimmed = raw.replace(/^\//, "");
+        const space = trimmed.indexOf(" ");
+        const name = space === -1 ? trimmed : trimmed.slice(0, space);
+        const args = space === -1 ? "" : trimmed.slice(space + 1);
+        const command = COMMANDS[name];
+        if (!command) {
+            systemLine("Unknown command \"/" + name + "\" — /help lists the commands.");
+            return;
+        }
+        if (!currentConv) {
+            systemLine("No conversation selected.");
+            return;
+        }
+        command.run(args).catch(function () {
+            systemLine("Command failed (offline or server error) — try again.");
+        });
+    }
+
+    function systemLine(text) {
+        const box = $("chat-messages");
+        if (!box) return;
+        const div = document.createElement("div");
+        div.className = "chat-msg chat-msg-system";
+        const role = document.createElement("div");
+        role.className = "chat-msg-role";
+        role.textContent = "command";
+        const content = document.createElement("div");
+        content.className = "chat-msg-content";
+        content.textContent = text; // textContent: never HTML
+        div.append(role, content);
+        box.append(div);
+        box.scrollTop = box.scrollHeight;
+    }
+
+    function showHelp() {
+        const lines = ["Chat commands (deterministic app actions — the AI cannot run them):"];
+        for (const name of Object.keys(COMMANDS).sort()) {
+            lines.push("/" + name + " — " + COMMANDS[name].desc);
+        }
+        systemLine(lines.join("\n"));
+    }
+
+    // Runs one command's POST and appends the server's note card into the
+    // pending-writes area (the same target/swap the journal button used
+    // in M5). The response is this app's own askama-escaped partial —
+    // same-origin server HTML, the M4-reviewed innerHTML swap pattern.
+    async function postCommand(url, body, kind) {
+        const headers = { "X-CSRF-Token": csrf() };
+        if (body !== null) headers["Content-Type"] = "application/json";
+        const resp = await fetch(url, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: headers,
+            body: body,
+        });
+        if (resp.status === 422) {
+            systemLine("Nothing to save yet — ask the assistant something first.");
+            return;
+        }
+        if (!resp.ok) {
+            systemLine("Command failed (HTTP " + resp.status + ") — nothing was written.");
+            return;
+        }
+        const area = $("chat-pending-notes");
+        if (!area) return;
+        // Keep the "Pending note writes" heading present when the area
+        // started empty.
+        if (!area.querySelector("h3")) {
+            const h3 = document.createElement("h3");
+            h3.textContent = "Pending note writes";
+            area.append(h3);
+        }
+        const wrapper = document.createElement("div");
+        wrapper.innerHTML = await resp.text();
+        area.append(wrapper);
+        const note = kind === "snippet"
+            ? "Snippet proposed — approve it below to write it to the space."
+            : "Journal proposed — approve it below to write it to the space.";
+        systemLine(note);
     }
 
     // --- Panel loading ------------------------------------------------------
@@ -70,6 +188,10 @@
         }
         const btnNew = $("chat-new");
         if (btnNew) btnNew.addEventListener("click", newConversation);
+        // The journal button dispatches through the command registry —
+        // the same entry "/journal" runs (one code path, M6).
+        const btnJournal = $("chat-journal");
+        if (btnJournal) btnJournal.addEventListener("click", () => runCommand("/journal"));
         const form = $("chat-form");
         if (form) {
             form.addEventListener("submit", (e) => {
@@ -130,6 +252,13 @@
         const input = $("chat-input");
         const text = (input.value || "").trim();
         if (!text) return;
+        // The command registry: a leading "/" is dispatched app-side and
+        // never reaches the model (M6). Everything else is a chat turn.
+        if (text.startsWith("/")) {
+            input.value = "";
+            runCommand(text);
+            return;
+        }
         input.value = "";
         sending = true;
         const box = $("chat-messages");
@@ -364,6 +493,8 @@
         if (panel && drag) {
             drag.addEventListener("pointerdown", (e) => {
                 if (e.target.closest("button,select,input,a")) return;
+                // Docked mode (#61) is a side panel — no floating drag.
+                if (panel.classList.contains("docked")) return;
                 const rect = panel.getBoundingClientRect();
                 const ox = e.clientX - rect.left;
                 const oy = e.clientY - rect.top;

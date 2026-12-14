@@ -12,12 +12,14 @@
     <button type="button" id="chat-new" title="New conversation">+ New</button>
     {% if active_conversation_id > 0 %}
     <button type="button" id="chat-journal" class="no-print"
-            hx-post="/chat/conversations/{{ active_conversation_id }}/journal"
-            hx-target="#chat-pending-notes" hx-swap="beforeend"
-            title="Write/append a session digest to the campaign journal (a note-write proposal you approve)">
+            title="Write/append a session digest to the campaign journal (a note-write proposal you approve) — or type /journal">
             Journal this session</button>
     {% endif %}
     <input type="search" id="chat-search" placeholder="Search chat history…" maxlength="128" autocomplete="off">
+    <button type="button" id="chat-dock" class="no-print"
+            title="Dock the chat as a side panel (the floating window is the default; the choice is remembered)">⬓ Dock</button>
+    <button type="button" id="chat-side" class="chat-docked-only" aria-label="Move the docked chat to the other side"
+            title="Move the docked chat to the other side">⇄</button>
     <button type="button" class="panel-resize" data-target="chat-panel" data-delta="-40" title="Narrow chat">◀</button>
     <button type="button" class="panel-resize" data-target="chat-panel" data-delta="40" title="Widen chat">▶</button>
     <button type="button" class="panel-close" id="chat-close" aria-label="Close chat">✕</button>
@@ -39,8 +41,10 @@
 <form id="chat-form" class="chat-form" autocomplete="off">
     <label class="visually-hidden" for="chat-input">Message the assistant</label>
     <input id="chat-input" type="text" maxlength="4000" required
-           placeholder="Ask about the rules or your sheet… (citations open the docs panel)">
+           placeholder="Ask about the rules or your sheet… /help for commands (citations open the docs panel)">
     <button type="submit" id="chat-send">Send</button>
 </form>
 <div id="chat-search-results" class="chat-search-results" hidden></div>
+<div class="panel-drag-handle" id="chat-drag-handle" data-panel="chat" tabindex="0" role="separator"
+     aria-orientation="vertical" aria-label="Resize the docked chat panel (drag, or focus and use ← →)"></div>
 <div class="chat-resize-handle" id="chat-resize" title="Drag to resize"></div>

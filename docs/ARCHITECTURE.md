@@ -237,13 +237,17 @@ CREATE TABLE chat_patch_proposals (
 -- writing to the SilverBullet space happens exclusively in the approve
 -- route (read-merge-write; never auto-applied). Only the approve/reject
 -- routes mutate status, guarded by `status='pending'` in the UPDATE.
+-- M6 (migration 0006): the source CHECK gained 'encounter' (the
+-- encounter/prep view) and 'snippet' (the chat "save this to notes"
+-- command) — both are deterministic app commands whose writes flow
+-- through the SAME gate.
 CREATE TABLE note_proposals (
     id              INTEGER PRIMARY KEY,
     user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     conversation_id INTEGER REFERENCES chat_conversations(id) ON DELETE CASCADE,  -- NULL for mirror proposals
     message_id      INTEGER REFERENCES chat_messages(id) ON DELETE SET NULL,
     character_id    INTEGER REFERENCES characters(id) ON DELETE SET NULL,
-    source          TEXT NOT NULL CHECK (source IN ('chat', 'journal', 'mirror')),
+    source          TEXT NOT NULL CHECK (source IN ('chat', 'journal', 'mirror', 'encounter', 'snippet')),
     path            TEXT NOT NULL,              -- validated relative *.md path (CWE-22 jail)
     base_content    TEXT,                       -- content at proposal time (NULL = page absent)
     new_content     TEXT NOT NULL,
@@ -413,14 +417,17 @@ Full operational detail is spec §5.4; this section fixes the architecture.
 ## 6. Extension points
 
 All planned extensions (spec §12, built in M6) plug into existing seams — none
-requires redesign:
+required redesign. Status: **all landed in M6** (see `docs/SESSIONS/M6.md`),
+each on the seam designed for it:
 
 | Extension | Seam it plugs into |
 | --- | --- |
-| **Encounter/prep view** (pick monsters/items from the index into a per-session markdown page) | The rules index exposes a **reusable typed query API** in `dnd-companion-index` (search/get by `name|source`, ruleset-filtered). New views live in `dnd-companion-http` and only call that API and the notes client; ingestion is untouched. |
-| **Homebrew ingestion** (5e.tools homebrew JSON from a drop folder) | The **source-provider list** in config (ADR-007): a provider = directory + ruleset + source tag. Adding homebrew = one config entry + re-index; zero ingestion-code changes. |
-| **Chat-triggered note snippets** ("save this to notes") | A small **command registry** in the chat UI (http crate): commands parse to tool calls (`write_note`-family) that already exist behind the approval gate; no new AI plumbing. |
-| **Automatic re-index detection** (after `update.sh`) | Re-index is an **idempotent command** keyed by a content fingerprint stored in `index_runs` (ADR-003): `update.sh` (or a post-update hook/endpoint) invokes it; a no-op when the fingerprint is unchanged. |
+| **Encounter/prep view** (pick monsters/items from the index into a per-session markdown page) | The rules index exposes a **reusable typed query API** in `dnd-companion-index` (`search`/`search_typed`/`get_by_ref`, ruleset-filtered). The view lives in `dnd-companion-http` (`GET /encounter`, `POST /encounter/propose`) and only calls that API and the notes client — through the note-proposal approval gate like every write; ingestion is untouched. |
+| **Homebrew ingestion** (5e.tools homebrew JSON from a drop folder) | The **source-provider list** in config (ADR-007): a provider = directory + ruleset + source tag (`DND_RULES_SOURCES_EXTRA`). Adding homebrew = one config entry + re-index; no ingestion-pipeline changes (the M6-era ingestion-crate changes are the shared identity-field hardening and the extraction-v3 salt bump). |
+| **Chat-triggered note snippets** ("save this to notes") | A small **command registry** in the chat UI (`chat.js` `COMMANDS`: `/journal`, `/save`, `/help`) dispatching to fixed routes whose writes already sit behind the approval gate; no new AI plumbing — commands are deterministic app actions the model cannot register or invoke. |
+| **Automatic re-index detection** (after `update.sh`) | Re-index is an **idempotent command** keyed by a content fingerprint stored in `index_runs` (ADR-003): `update.sh` invokes it; a no-op when the fingerprint (salted with the extraction version) is unchanged. |
+| **Index-backed pickers** (#60) | The same typed query API as the encounter view (`GET /rules/pick` + one reusable `picker.js` component): consumed by the character form (species/class/background/spells/features) and the encounter view. Manual entry stays first-class — the picker is an accelerator, never a gate. |
+| **Docked chat mode** (#61) | The #62 panel machinery in `app.js`/`style.css` (side setting, width persistence, edge drag-resize): a layout class on the existing chat panel; the same routes, SSE stream, and chat.js logic serve both modes; the floating overlay stays the default (spec §4.1). |
 
 ## 7. Threat model sketch
 

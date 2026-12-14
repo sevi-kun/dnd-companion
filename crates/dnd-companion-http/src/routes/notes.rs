@@ -114,7 +114,7 @@ pub struct NoteProposalCardTemplate {
     pub n: NoteProposalView,
 }
 
-fn note_card_response(
+pub(crate) fn note_card_response(
     view: NoteProposalView,
     status: StatusCode,
     trigger: Option<&str>,
@@ -433,6 +433,162 @@ fn notes_unavailable(err: NotesError) -> Response {
         .into_response()
 }
 
+// --- The chat snippet command (M6) ---------------------------------------------
+
+/// Maximum quoted message chars on a snippet page (CWE-400; consistent
+/// with the tool loop's content cap).
+const SNIPPET_MSG_CHARS: usize = 16 * 1024;
+/// Snippet title cap (chars).
+const SNIPPET_TITLE_CHARS: usize = 128;
+
+#[derive(Debug, serde::Deserialize)]
+pub struct SnippetRequest {
+    #[serde(default)]
+    title: String,
+}
+
+/// Builds the snippet page path: `snippets/YYYY-MM-DD-<slug>.md` (the
+/// `mirror_path` slug pattern; empty slug/space title → the bare date).
+pub fn snippet_path(date: &str, title: &str) -> String {
+    let mut slug = String::new();
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        format!("snippets/{date}.md")
+    } else {
+        format!("snippets/{date}-{slug}.md")
+    }
+}
+
+/// Builds the snippet page content: a fresh page quotes the message under
+/// a header; an existing page gains a new dated section (the journal's
+/// page-level read-merge-write pattern).
+pub fn build_snippet_page(
+    date: &str,
+    time: &str,
+    title: &str,
+    message: &str,
+    existing: Option<&str>,
+) -> String {
+    let quoted: String = message.chars().take(SNIPPET_MSG_CHARS).collect();
+    let mut out = String::new();
+    match existing {
+        None => {
+            out.push_str(&format!("# {title}\n"));
+            out.push_str(&format!(
+                "\nSaved from the chat on {date} {time} (UTC).\n\n"
+            ));
+        }
+        Some(old) => {
+            out.push_str(old.trim_end_matches('\n'));
+            out.push_str("\n\n");
+            out.push_str(&format!("## {time} — {title}\n\n"));
+        }
+    }
+    out.push_str(quoted.trim_end());
+    out.push('\n');
+    out
+}
+
+/// `POST /chat/conversations/{id}/snippet` — the chat "save this to
+/// notes" command (spec §12): save the conversation's LAST assistant
+/// message as a markdown snippet in the campaign space. Deterministic
+/// app-side action (no LLM involved); the write is a **pending note
+/// proposal** through the same approval gate — never auto-applied.
+pub async fn snippet(
+    State(state): State<AppState>,
+    Extension(CurrentUser(user)): Extension<CurrentUser>,
+    Path(conversation_id): Path<i64>,
+    axum::Json(req): axum::Json<SnippetRequest>,
+) -> Response {
+    let pool = state.pool();
+    let conv: ConversationRow =
+        match chat::get_conversation(pool, user.user_id, conversation_id).await {
+            Ok(Some(c)) => c,
+            Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+            Err(err) => {
+                tracing::error!(%err, "snippet: conversation load failed");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        };
+    // The last assistant message (deterministic — the command saves the
+    // reply the user just read).
+    let messages = match chat::list_messages(pool, conversation_id).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(%err, "snippet: message load failed");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let Some(last_answer) = messages.iter().rev().find(|m| m.role == "assistant") else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "no assistant message to save yet",
+        )
+            .into_response();
+    };
+    let title: String = req.title.trim().chars().take(SNIPPET_TITLE_CHARS).collect();
+    let title = if title.is_empty() {
+        format!("Snippet — {}", conv.title)
+    } else {
+        title
+    };
+
+    let now = match crate::auth::now_rfc3339() {
+        Ok(n) => n,
+        Err(err) => {
+            tracing::error!(%err, "snippet: clock failed");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let Some((date, time)) = date_time_of(&now) else {
+        tracing::error!("snippet: malformed timestamp");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let path = snippet_path(&date, &title);
+    if validate_note_path(&path).is_err() {
+        tracing::error!(path = %path, "snippet: generated path failed the jail");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+
+    let base = match state.notes().client.read_page(&path).await {
+        Ok(Some(snapshot)) => Some(snapshot.content),
+        Ok(None) => None,
+        Err(err) => return notes_unavailable(err),
+    };
+    let new_content =
+        build_snippet_page(&date, &time, &title, &last_answer.content, base.as_deref());
+    let row = match notes::create_note_proposal(
+        pool,
+        user.user_id,
+        Some(conversation_id),
+        Some(last_answer.id),
+        conv.character_id,
+        NoteProposalSource::Snippet,
+        &path,
+        base.as_deref(),
+        &new_content,
+    )
+    .await
+    {
+        Ok(row) => row,
+        Err(err) => {
+            tracing::error!(%err, "snippet: proposal persist failed");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    note_card_response(NoteProposalView::from_row(&row), StatusCode::OK, None)
+}
+
 // --- The approval gate ----------------------------------------------------------
 
 /// Loads a pending note proposal scoped by user.
@@ -682,5 +838,56 @@ mod tests {
         let long = mirror_path(&"a".repeat(200), 3);
         // slug capped at 48 chars + prefix + ".md"
         assert_eq!(long, format!("characters/{}.md", "a".repeat(48)));
+    }
+}
+
+// --- Snippet unit tests -----------------------------------------------------------
+
+#[cfg(test)]
+mod snippet_tests {
+    use super::*;
+
+    #[test]
+    fn snippet_paths_follow_the_slug_pattern() {
+        assert_eq!(
+            snippet_path("2026-12-15", "Heist target"),
+            "snippets/2026-12-15-heist-target.md"
+        );
+        assert_eq!(snippet_path("2026-12-15", "  "), "snippets/2026-12-15.md");
+        for (d, t) in [("2026-12-15", "Heist target"), ("2026-12-15", "  ")] {
+            assert!(validate_note_path(&snippet_path(d, t)).is_ok());
+        }
+    }
+
+    #[test]
+    fn snippet_page_quotes_the_message() {
+        let page = build_snippet_page(
+            "2026-12-15",
+            "21:05",
+            "heist target",
+            "The count house is guarded by two jesters.",
+            None,
+        );
+        assert!(page.starts_with("# heist target"));
+        assert!(page.contains("Saved from the chat on 2026-12-15 21:05 (UTC)."));
+        assert!(page.contains("two jesters."));
+
+        let appended = build_snippet_page(
+            "2026-12-15",
+            "22:00",
+            "second save",
+            "More text.",
+            Some(&page),
+        );
+        assert!(appended.contains("# heist target"));
+        assert!(appended.contains("## 22:00 — second save"));
+        assert!(appended.contains("More text."));
+    }
+
+    #[test]
+    fn snippet_quotes_are_capped() {
+        let long = "x".repeat(SNIPPET_MSG_CHARS + 1000);
+        let page = build_snippet_page("2026-12-15", "21:05", "t", &long, None);
+        assert!(page.chars().count() < SNIPPET_MSG_CHARS + 200);
     }
 }

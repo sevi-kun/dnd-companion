@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>Encounter prep — dnd-companion</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/htmx.min.js" defer></script>
+    <script src="/static/app.js" defer></script>
+    <script src="/static/picker.js" defer></script>
+</head>
+<body class="form-page" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+    <main class="form-card">
+        <h1>Encounter prep</h1>
+        <p class="hint">Pick monsters and items from the rules index into a per-session
+        markdown page in the campaign space. The page is a <strong>note-write
+        proposal</strong>: nothing is written until you approve it. Names come
+        from the index — you can also add a ref manually; unknown refs are
+        rejected. No dice — you roll your own.</p>
+
+        <form class="sheet-form" hx-post="/encounter/propose"
+              hx-target="#encounter-proposal-slot" hx-swap="innerHTML">
+            <fieldset>
+                <legend>Session</legend>
+                <label>Title <input type="text" name="title" maxlength="128"
+                       placeholder="The count house heist"></label>
+                <label>Ruleset
+                    <select name="ruleset">
+                        <option value="2024" {% if ruleset_default == "2024" %}selected{% endif %}>2024 (5.5e)</option>
+                        <option value="2014" {% if ruleset_default == "2014" %}selected{% endif %}>2014 (5e)</option>
+                    </select>
+                </label>
+                <p class="hint">Page path: <code>encounters/{{ today }}-&lt;title&gt;.md</code> — generated
+                by the server (re-proposing on the same day appends a section).</p>
+            </fieldset>
+
+            <fieldset>
+                <legend>Monsters</legend>
+                <button type="button" class="assist-btn" data-picker
+                        data-picker-field="monsters" data-picker-mode="collect"
+                        title="Search the rules index and add monsters to this page">☰ Pick monsters</button>
+            </fieldset>
+
+            <fieldset>
+                <legend>Items</legend>
+                <button type="button" class="assist-btn" data-picker
+                        data-picker-field="items" data-picker-mode="collect"
+                        title="Search the rules index and add items to this page">☰ Pick items</button>
+                <label class="visually-hidden" for="encounter-manual-ref">Add a ref manually</label>
+                <input type="text" id="encounter-manual-ref" maxlength="161"
+                       placeholder="add any name|source manually (must exist in the index)">
+            </fieldset>
+
+            <fieldset>
+                <legend>Picked for this page</legend>
+                <div id="encounter-list" class="encounter-list" aria-live="polite"></div>
+                <input type="hidden" name="refs" id="encounter-refs" value="[]">
+            </fieldset>
+
+            <fieldset>
+                <legend>Prep notes (free text, optional)</legend>
+                <textarea name="note" rows="4" maxlength="4000"
+                          placeholder="Tactics, reminders, secrets — plain markdown."></textarea>
+            </fieldset>
+
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Propose page</button>
+                <a class="btn" href="/">Back to the dashboard</a>
+            </div>
+        </form>
+
+        <div id="encounter-proposal-slot" class="encounter-proposal-slot"></div>
+    </main>
+</body>
+</html>
