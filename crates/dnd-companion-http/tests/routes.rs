@@ -858,6 +858,10 @@ const HX_TEMPLATES: &[(&str, &str)] = &[
         include_str!("../templates/dashboard.html"),
     ),
     (
+        "encounter.html",
+        include_str!("../templates/encounter.html"),
+    ),
+    (
         "field_row.html",
         include_str!("../templates/field_row.html"),
     ),
