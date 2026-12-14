@@ -166,6 +166,12 @@ pub async fn rebuild(
                         );
                     }
                 }
+                for ruleset in &report.purged {
+                    tracing::info!(
+                        ruleset = %ruleset,
+                        "re-index: purged (no provider configured)"
+                    );
+                }
             }
             Err(err) => {
                 tracing::error!(%err, "re-index failed (previous index left intact)");

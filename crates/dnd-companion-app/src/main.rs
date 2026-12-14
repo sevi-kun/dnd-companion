@@ -256,6 +256,9 @@ async fn reindex(args: &[String]) -> Result<()> {
             );
         }
     }
+    for ruleset in &report.purged {
+        println!("[reindex] {ruleset}: purged (no provider configured for this ruleset any more)");
+    }
     Ok(())
 }
 

@@ -13,6 +13,7 @@ use dnd_companion_index::provider::SourceProvider;
 use dnd_companion_index::store;
 use dnd_companion_index::{entity, reindex};
 use serde_json::Value;
+use sqlx::Row;
 
 const FIXTURE_2014: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rules-2014");
 const FIXTURE_2024: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rules-2024");
@@ -549,4 +550,73 @@ async fn fingerprint_is_salted_with_the_extraction_version_and_force_rebuilds() 
     // next normal run is a no-op again.
     let report = reindex(&pool, &providers, false).await.unwrap();
     assert!(report.rulesets.iter().all(|r| r.unchanged));
+}
+
+// --- Fix pass #42: removing a provider purges its ruleset rows ---------
+
+#[tokio::test]
+async fn removing_a_provider_purges_its_ruleset_rows() {
+    let (pool, _dir) = test_pool().await;
+    let both = fixture_providers();
+    reindex(&pool, &both, false).await.unwrap();
+    assert!(
+        !store::search(&pool, Ruleset::V2024, "lumen", 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Remove the 2024 provider → the next re-index must purge its rows
+    // (ADR-007), even though the remaining ruleset's fingerprint is
+    // unchanged.
+    let only_2014: Vec<_> = both
+        .iter()
+        .filter(|p| p.ruleset == Ruleset::V2014)
+        .cloned()
+        .collect();
+    let report = reindex(&pool, &only_2014, false).await.unwrap();
+    assert_eq!(report.purged, vec![Ruleset::V2024]);
+    assert!(
+        report.rulesets.iter().all(|r| r.unchanged),
+        "the 2014 provider is untouched"
+    );
+    assert!(
+        store::search(&pool, Ruleset::V2024, "lumen", 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let count: i64 = sqlx::query("SELECT COUNT(*) AS n FROM rules_entities WHERE ruleset = '2024'")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get("n");
+    assert_eq!(count, 0);
+
+    // The purge is recorded as the ruleset's latest run (0 entities);
+    // re-adding the provider rebuilds (any real fingerprint differs
+    // from the empty purge marker).
+    let runs: i64 = sqlx::query(
+        "SELECT COUNT(*) AS n FROM index_runs WHERE ruleset = '2024' AND entity_count = 0 AND fingerprint = ''",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .get("n");
+    assert_eq!(runs, 1);
+    let report = reindex(&pool, &both, false).await.unwrap();
+    assert!(
+        !report
+            .rulesets
+            .iter()
+            .find(|r| r.ruleset == Ruleset::V2024)
+            .unwrap()
+            .unchanged
+    );
+    assert!(
+        !store::search(&pool, Ruleset::V2024, "lumen", 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

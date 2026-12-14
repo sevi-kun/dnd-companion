@@ -68,6 +68,10 @@ pub struct RulesetStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReindexReport {
     pub rulesets: Vec<RulesetReport>,
+    /// Rulesets whose rows were purged by this run because no provider
+    /// is configured for them any more (ADR-007: removing a provider
+    /// requires a re-index to purge its entities).
+    pub purged: Vec<Ruleset>,
 }
 
 /// Per-ruleset outcome.
@@ -201,6 +205,30 @@ pub async fn reindex(
     let mut tx = pool.begin().await?;
     let previous = last_ok_fingerprints(&mut tx).await?;
 
+    // ADR-007's stated consequence: removing a provider requires a
+    // re-index to purge its entities. Rulesets with rows in the DB but
+    // no configured provider are purged below, in the same transaction.
+    // (The two canonical providers are always configured, so this can
+    // only ever target extra/homebrew providers.)
+    let db_rows = sqlx::query("SELECT DISTINCT ruleset FROM rules_entities")
+        .fetch_all(&mut *tx)
+        .await?;
+    let mut purged: Vec<Ruleset> = Vec::new();
+    for row in db_rows {
+        let ruleset_str: String = row.get("ruleset");
+        if !rulesets.iter().any(|r| r.as_str() == ruleset_str) {
+            let Some(ruleset) = Ruleset::parse(&ruleset_str) else {
+                // CHECK constraint makes this unreachable for committed
+                // data; a corrupt row is a data-integrity error, never
+                // silently re-labeled (M2 review #34 discipline).
+                return Err(StoreError::Db(sqlx::Error::Configuration(
+                    format!("corrupt ruleset in rules_entities: {ruleset_str}").into(),
+                )));
+            };
+            purged.push(ruleset);
+        }
+    }
+
     let mut reports: Vec<RulesetReport> = Vec::new();
     let mut any_change = false;
     let mut changed: Vec<(Ruleset, String)> = Vec::new();
@@ -223,9 +251,12 @@ pub async fn reindex(
         }
     }
 
-    if !any_change {
+    if !any_change && purged.is_empty() {
         tx.rollback().await?;
-        return Ok(ReindexReport { rulesets: reports });
+        return Ok(ReindexReport {
+            rulesets: reports,
+            purged,
+        });
     }
 
     let started = now_rfc3339()?;
@@ -317,13 +348,37 @@ pub async fn reindex(
         }
     }
 
-    // 5. One FTS5 rebuild over the rewritten content table.
+    // 5. Purge rulesets with no configured provider (ADR-007): delete
+    //    their entities and record the purge as the ruleset's latest run
+    //    (entity count 0; a re-added provider rebuilds — any real content
+    //    fingerprint differs from the empty purge marker).
+    let finished_purge = now_rfc3339()?;
+    for ruleset in &purged {
+        sqlx::query("DELETE FROM rules_entities WHERE ruleset = ?")
+            .bind(ruleset.as_str())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO index_runs (ruleset, fingerprint, entity_count, started_at, finished_at, status)
+             VALUES (?, '', 0, ?, ?, 'ok')",
+        )
+        .bind(ruleset.as_str())
+        .bind(&finished_purge)
+        .bind(&finished_purge)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    // 6. One FTS5 rebuild over the rewritten content table.
     sqlx::query("INSERT INTO rules_entities_fts(rules_entities_fts) VALUES ('rebuild')")
         .execute(&mut *tx)
         .await?;
 
     tx.commit().await?;
-    Ok(ReindexReport { rulesets: reports })
+    Ok(ReindexReport {
+        rulesets: reports,
+        purged,
+    })
 }
 
 /// Sanitizes a user search query into a safe FTS5 MATCH expression
